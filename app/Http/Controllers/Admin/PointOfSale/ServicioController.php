@@ -37,6 +37,8 @@ class ServicioController extends Controller
         $user = auth()->user();
         $search = $request->input('search');
         $status = $request->input('status');
+        $marcaId = $request->input('marca_id');
+        $modeloId = $request->input('modelo_id');
         $perPage = $request->input('perPage', 10);
 
         $query = Servicio::with([
@@ -54,6 +56,14 @@ class ServicioController extends Controller
                   ->orWhereHas('marca', fn($m) => $m->where('nombre', 'like', "%{$search}%"))
                   ->orWhereHas('modelo', fn($mo) => $mo->where('nombre_comercial', 'like', "%{$search}%")->orWhere('codigo_modelo', 'like', "%{$search}%"));
             });
+        }
+
+        if ($marcaId !== null && $marcaId !== '') {
+            $query->where('marca_id', $marcaId);
+        }
+
+        if ($modeloId !== null && $modeloId !== '') {
+            $query->where('modelo_id', $modeloId);
         }
 
         if ($status !== null && $status !== '') {
@@ -80,7 +90,7 @@ class ServicioController extends Controller
             'categorias' => $categorias,
             'marcas' => $marcas,
             'currencySymbol' => $this->getCurrencySymbol(),
-            'filters' => $request->only(['search', 'status', 'perPage']),
+            'filters' => $request->only(['search', 'status', 'marca_id', 'modelo_id', 'perPage']),
         ]);
     }
 

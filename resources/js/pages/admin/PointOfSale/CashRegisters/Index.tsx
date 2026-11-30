@@ -97,7 +97,7 @@ export default function Index({ cajas, activeRegister, currencySymbol = '$', fil
 
     const { data, setData, post, processing, errors, reset } = useForm({
         opening_amount: '',
-        valor_dolar: '20.00',
+        valor_dolar: '',
     });
 
     const handleSyncBcv = async () => {
@@ -291,7 +291,7 @@ export default function Index({ cajas, activeRegister, currencySymbol = '$', fil
         },
     ];
 
-    const totalCount = cajas.total || 0;
+    const totalCount = (cajas as any)?.meta?.total ?? cajas.total ?? cajas.data.length;
     const openCount = cajas.data.filter((c) => c.status === 'open').length;
     const closedCount = cajas.data.filter((c) => c.status === 'closed').length;
 

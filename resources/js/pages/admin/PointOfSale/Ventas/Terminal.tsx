@@ -4,7 +4,7 @@ import {
     Package, Wrench, User, Users, AlertCircle, Building2, Smartphone, Receipt, Pause,
     Play, X, Wallet, Tag, Barcode, HelpCircle, Layers, FileText, ArrowRight, Eye, RefreshCw,
     Calculator, ArrowUpRight, ArrowDownLeft, Scale, Settings, Printer, Lock, Coins, Edit3, Landmark, Boxes, History,
-    Loader2, ShoppingBag, ChevronDown, ChevronUp
+    Loader2, ShoppingBag, ChevronDown, ChevronUp, Percent
 } from 'lucide-react';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Breadcrumbs } from '@/components/breadcrumbs';
@@ -32,6 +32,7 @@ interface CatalogItem {
     nombre: string;
     codigo: string;
     precio: number;
+    precio_mayoreo?: number;
     stock: number | null;
     usa_inventario: boolean;
     categoria?: string;
@@ -54,6 +55,9 @@ interface TicketItem {
     nombre: string;
     codigo: string;
     precio_unitario: number;
+    precio_normal?: number;
+    precio_mayoreo?: number;
+    es_mayoreo?: boolean;
     precio?: number;
     cantidad: number;
     usa_inventario?: boolean;
@@ -120,6 +124,9 @@ interface TicketTab {
     empleadoComision: number;
     esCredito: boolean;
     descuento: number;
+    descuentoTipo?: 'monto' | 'porcentaje';
+    descuentoValor?: number;
+    promocionNombre?: string;
 }
 
 interface EmpresaData {
@@ -489,6 +496,12 @@ export default function Terminal({
 
     // Payment modal (F12)
     const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+
+    // Discount / Promotion modal
+    const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
+    const [discountTypeInput, setDiscountTypeInput] = useState<'porcentaje' | 'monto'>('porcentaje');
+    const [discountValueInput, setDiscountValueInput] = useState('');
+    const [promoNameInput, setPromoNameInput] = useState('');
     const [isProcessingSale, setIsProcessingSale] = useState(false);
     const isProcessingSaleRef = useRef(false);
     const [processingSaleType, setProcessingSaleType] = useState<'ticket' | 'no_ticket' | null>(null);
@@ -737,6 +750,9 @@ export default function Terminal({
                         nombre: item.nombre,
                         codigo: item.codigo,
                         precio_unitario: item.precio,
+                        precio_normal: item.precio,
+                        precio_mayoreo: item.precio_mayoreo || 0,
+                        es_mayoreo: false,
                         cantidad: 1,
                         stock: item.stock,
                     },
@@ -903,6 +919,9 @@ export default function Terminal({
                                 nombre: updatedItem.nombre,
                                 codigo: updatedItem.codigo,
                                 precio_unitario: updatedItem.precio,
+                                precio_normal: updatedItem.precio,
+                                precio_mayoreo: updatedItem.precio_mayoreo || 0,
+                                es_mayoreo: false,
                                 cantidad: 1,
                                 stock: newStock,
                             },
@@ -1063,12 +1082,121 @@ export default function Terminal({
             empleadoComision: ticket.empleadoComision || initialEmpleadoComision,
             esCredito: false,
             descuento: 0,
+            descuentoTipo: undefined,
+            descuentoValor: 0,
+            promocionNombre: '',
         }));
+    };
+
+    const toggleItemMayoreo = (cartId: number | string) => {
+        updateActiveTicket((ticket) => ({
+            ...ticket,
+            cart: ticket.cart.map((ci) => {
+                if (ci.id !== cartId || !ci.precio_mayoreo || ci.precio_mayoreo <= 0) return ci;
+                const nextMayoreo = !ci.es_mayoreo;
+                const precioNormal = ci.precio_normal ?? ci.precio_unitario;
+                return {
+                    ...ci,
+                    es_mayoreo: nextMayoreo,
+                    precio_normal: precioNormal,
+                    precio_unitario: nextMayoreo ? ci.precio_mayoreo : precioNormal,
+                };
+            }),
+        }));
+    };
+
+    const hasWholesaleEligibleItems = activeTicket.cart.some((ci) => (ci.precio_mayoreo ?? 0) > 0);
+    const allEligibleAreWholesale =
+        hasWholesaleEligibleItems &&
+        activeTicket.cart.filter((ci) => (ci.precio_mayoreo ?? 0) > 0).every((ci) => ci.es_mayoreo);
+
+    const toggleAllMayoreo = () => {
+        const nextMayoreo = !allEligibleAreWholesale;
+        updateActiveTicket((ticket) => ({
+            ...ticket,
+            cart: ticket.cart.map((ci) => {
+                if (!ci.precio_mayoreo || ci.precio_mayoreo <= 0) return ci;
+                const precioNormal = ci.precio_normal ?? ci.precio_unitario;
+                return {
+                    ...ci,
+                    es_mayoreo: nextMayoreo,
+                    precio_normal: precioNormal,
+                    precio_unitario: nextMayoreo ? ci.precio_mayoreo : precioNormal,
+                };
+            }),
+        }));
+        notifySuccess(nextMayoreo ? __('Precios de mayoreo aplicados al ticket.') : __('Precios normales restaurados.'));
+    };
+
+    const handleOpenDiscountModal = () => {
+        setDiscountTypeInput(activeTicket.descuentoTipo || 'porcentaje');
+        setDiscountValueInput(
+            activeTicket.descuentoValor && activeTicket.descuentoValor > 0
+                ? String(activeTicket.descuentoValor)
+                : activeTicket.descuento > 0
+                    ? String(activeTicket.descuento)
+                    : ''
+        );
+        setPromoNameInput(activeTicket.promocionNombre || '');
+        setIsDiscountModalOpen(true);
+    };
+
+    const handleApplyDiscount = (e?: React.FormEvent) => {
+        if (e) e.preventDefault();
+        const rawVal = parseFloat(discountValueInput);
+        if (isNaN(rawVal) || rawVal < 0) {
+            notifyError(__('Ingrese un valor de descuento válido.'));
+            return;
+        }
+        if (discountTypeInput === 'porcentaje' && rawVal > 100) {
+            notifyError(__('El porcentaje de descuento no puede ser mayor al 100%.'));
+            return;
+        }
+        const computed =
+            discountTypeInput === 'porcentaje'
+                ? Math.min(subtotal, Math.round((subtotal * rawVal) / 100 * 100) / 100)
+                : Math.min(subtotal, rawVal);
+
+        updateActiveTicket((ticket) => ({
+            ...ticket,
+            descuento: computed,
+            descuentoTipo: rawVal > 0 ? discountTypeInput : undefined,
+            descuentoValor: rawVal > 0 ? rawVal : 0,
+            promocionNombre: rawVal > 0 ? promoNameInput.trim() : '',
+        }));
+        setIsDiscountModalOpen(false);
+        if (rawVal > 0) {
+            notifySuccess(
+                discountTypeInput === 'porcentaje'
+                    ? `${__('Descuento del')} ${rawVal}% ${__('aplicado')} (-${currencySymbol}${computed.toFixed(2)})`
+                    : `${__('Descuento aplicado:')} -${currencySymbol}${computed.toFixed(2)}`
+            );
+        } else {
+            notifySuccess(__('Descuento eliminado.'));
+        }
+    };
+
+    const handleRemoveDiscount = () => {
+        updateActiveTicket((ticket) => ({
+            ...ticket,
+            descuento: 0,
+            descuentoTipo: undefined,
+            descuentoValor: 0,
+            promocionNombre: '',
+        }));
+        setDiscountValueInput('');
+        setPromoNameInput('');
+        setIsDiscountModalOpen(false);
+        notifySuccess(__('Descuento eliminado.'));
     };
 
     // Totals calculations
     const subtotal = activeTicket.cart.reduce((acc, item) => acc + item.precio_unitario * item.cantidad, 0);
-    const total = Math.max(0, subtotal - activeTicket.descuento);
+    const effectiveDiscount =
+        activeTicket.descuentoTipo === 'porcentaje' && (activeTicket.descuentoValor ?? 0) > 0
+            ? Math.min(subtotal, Math.round((subtotal * (activeTicket.descuentoValor ?? 0)) / 100 * 100) / 100)
+            : Math.min(subtotal, activeTicket.descuento || 0);
+    const total = Math.max(0, subtotal - effectiveDiscount);
     const totalUSD = valorDolar > 0 ? total / valorDolar : 0;
     const totalItemsCount = activeTicket.cart.reduce((acc, item) => acc + item.cantidad, 0);
 
@@ -1238,7 +1366,8 @@ export default function Terminal({
             cliente_id: activeTicket.clienteId,
             empleado_id: activeTicket.empleadoId,
             es_credito: activeTicket.esCredito,
-            descuento: activeTicket.descuento,
+            descuento: effectiveDiscount,
+            notas: activeTicket.promocionNombre ? `Promoción: ${activeTicket.promocionNombre}` : undefined,
             impuesto: 0,
             monto_recibido: montoRecibidoBase,
             payments,
@@ -1267,7 +1396,7 @@ export default function Terminal({
                     codigo_ticket: `VTA-${String(Math.floor(Math.random() * 900000) + 100000)}`,
                     cliente_nombre: payload.cliente_nombre,
                     created_at: new Date().toISOString(),
-                    subtotal: total,
+                    subtotal: subtotal,
                     descuento: payload.descuento,
                     total: total,
                     metodo_pago: payments[0]?.metodo_pago || 'efectivo',
@@ -1821,6 +1950,11 @@ export default function Terminal({
                                             <span className="font-mono font-black text-base text-emerald-600 dark:text-emerald-400 block">
                                                 {currencySymbol}{item.precio.toFixed(2)}
                                             </span>
+                                            {(item.precio_mayoreo ?? 0) > 0 && (
+                                                <span className="font-mono text-[11px] font-bold text-amber-600 dark:text-amber-400 block">
+                                                    {__('Mayoreo:')} {currencySymbol}{Number(item.precio_mayoreo).toFixed(2)}
+                                                </span>
+                                            )}
                                             {valorDolar > 0 && (
                                                 <span className="font-mono text-xs text-muted-foreground font-bold block">
                                                     ≈ ${(item.precio / valorDolar).toFixed(2)} USD
@@ -1843,6 +1977,24 @@ export default function Terminal({
                         </div>
 
                         <div className="flex items-center gap-2">
+                            {hasWholesaleEligibleItems && (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={allEligibleAreWholesale ? 'default' : 'outline'}
+                                    onClick={toggleAllMayoreo}
+                                    className={cn(
+                                        'h-7 px-2.5 text-xs font-bold gap-1 rounded-full',
+                                        allEligibleAreWholesale
+                                            ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                                            : 'border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/40'
+                                    )}
+                                    title={__('Alternar precios de mayoreo en los productos del ticket')}
+                                >
+                                    <Tag className="w-3 h-3" />
+                                    {allEligibleAreWholesale ? __('Mayoreo Activo') : __('Aplicar Mayoreo')}
+                                </Button>
+                            )}
                             {/* Indicador de Cliente Asignado */}
                             <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full text-xs">
                                 <User className="w-3.5 h-3.5 text-indigo-500" />
@@ -1942,7 +2094,24 @@ export default function Terminal({
                                                 <span className="font-bold text-sm block text-slate-900 dark:text-slate-100">{item.nombre}</span>
                                                 <span className="text-[11px] text-muted-foreground capitalize">{item.concepto_tipo}</span>
                                             </td>
-                                            <td className="py-2.5 px-5 text-right font-mono font-bold text-sm">{currencySymbol}{item.precio_unitario.toFixed(2)}</td>
+                                            <td className="py-2.5 px-5 text-right font-mono font-bold text-sm">
+                                                <div>{currencySymbol}{item.precio_unitario.toFixed(2)}</div>
+                                                {(item.precio_mayoreo ?? 0) > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => toggleItemMayoreo(item.id)}
+                                                        className={cn(
+                                                            'mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-bold transition-colors border',
+                                                            item.es_mayoreo
+                                                                ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
+                                                                : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                                                        )}
+                                                        title={item.es_mayoreo ? __('Clic para volver a precio normal') : `${__('Clic para aplicar precio mayoreo:')} ${currencySymbol}${Number(item.precio_mayoreo).toFixed(2)}`}
+                                                    >
+                                                        {item.es_mayoreo ? __('Mayoreo') : __('Normal → Mayoreo')}
+                                                    </button>
+                                                )}
+                                            </td>
                                             <td className="py-2.5 px-5">
                                                 <div className="flex items-center justify-center gap-1.5">
                                                     <Button type="button" variant="outline" size="icon" className="h-6 w-6" onClick={() => updateQuantity(item.id, -1)}>
@@ -1990,15 +2159,45 @@ export default function Terminal({
 
                     {/* RESUMEN INFERIOR CON CONVERSIÓN A DÓLARES */}
                     <div className="p-3 px-4 border-t bg-slate-50 dark:bg-slate-950 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
-                        <div className="space-y-0.5">
-                            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                                {totalItemsCount} {__('Productos en la venta actual.')}
-                            </span>
-                            {activeTicket.descuento > 0 && (
-                                <span className="text-xs text-emerald-600 font-semibold block">
-                                    Descuento aplicado: -{currencySymbol}{activeTicket.descuento.toFixed(2)}
+                        <div className="flex flex-wrap items-center gap-3">
+                            <div className="space-y-0.5">
+                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                                    {totalItemsCount} {__('Productos en la venta actual.')}
                                 </span>
-                            )}
+                                {effectiveDiscount > 0 && (
+                                    <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+                                        <span>
+                                            {activeTicket.promocionNombre ? `${activeTicket.promocionNombre}: ` : __('Descuento aplicado: ')}
+                                            -{currencySymbol}{effectiveDiscount.toFixed(2)}
+                                            {activeTicket.descuentoTipo === 'porcentaje' && activeTicket.descuentoValor ? ` (${activeTicket.descuentoValor}%)` : ''}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={handleRemoveDiscount}
+                                            className="text-rose-500 hover:text-rose-700"
+                                            title={__('Quitar descuento')}
+                                        >
+                                            <X className="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={effectiveDiscount > 0 ? 'default' : 'outline'}
+                                disabled={activeTicket.cart.length === 0}
+                                onClick={handleOpenDiscountModal}
+                                className={cn(
+                                    'h-8 px-3 text-xs font-bold gap-1.5',
+                                    effectiveDiscount > 0
+                                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                        : 'border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40'
+                                )}
+                            >
+                                <Percent className="w-3.5 h-3.5" />
+                                {effectiveDiscount > 0 ? __('Editar Descuento') : __('Descuento / Promo')}
+                            </Button>
                         </div>
 
                         <div className="flex items-center gap-4">
@@ -4596,6 +4795,141 @@ export default function Terminal({
                     </div>
                 )}
             </div>
+
+            {/* MODAL DE DESCUENTO / PROMOCIÓN */}
+            <Dialog open={isDiscountModalOpen} onOpenChange={setIsDiscountModalOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Percent className="w-5 h-5 text-emerald-600" />
+                            {__('Aplicar Descuento / Promoción')}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {__('Aplica un porcentaje promocional (ej. Buen Fin 20%) o un monto fijo de descuento al ticket actual.')}
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <form onSubmit={handleApplyDiscount} className="space-y-4 py-2">
+                        <div className="flex gap-2">
+                            <Button
+                                type="button"
+                                variant={discountTypeInput === 'porcentaje' ? 'default' : 'outline'}
+                                className="flex-1 text-xs font-bold"
+                                onClick={() => setDiscountTypeInput('porcentaje')}
+                            >
+                                <Percent className="w-3.5 h-3.5 mr-1" />
+                                {__('Porcentaje (%)')}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant={discountTypeInput === 'monto' ? 'default' : 'outline'}
+                                className="flex-1 text-xs font-bold"
+                                onClick={() => setDiscountTypeInput('monto')}
+                            >
+                                <DollarSign className="w-3.5 h-3.5 mr-1" />
+                                {__('Monto Fijo')} ({currencySymbol})
+                            </Button>
+                        </div>
+
+                        {discountTypeInput === 'porcentaje' && (
+                            <div className="space-y-1.5">
+                                <Label className="text-xs text-muted-foreground">{__('Promociones rápidas')}</Label>
+                                <div className="grid grid-cols-6 gap-1.5">
+                                    {[5, 10, 15, 20, 25, 30].map((pct) => (
+                                        <Button
+                                            key={pct}
+                                            type="button"
+                                            size="sm"
+                                            variant={discountValueInput === String(pct) ? 'default' : 'outline'}
+                                            className="h-8 text-xs font-bold px-1"
+                                            onClick={() => setDiscountValueInput(String(pct))}
+                                        >
+                                            {pct}%
+                                        </Button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                            <Label htmlFor="pos-discount-value" className="text-xs font-semibold">
+                                {discountTypeInput === 'porcentaje'
+                                    ? __('Porcentaje de Descuento (%)')
+                                    : `${__('Monto a Descontar')} (${currencySymbol})`}
+                            </Label>
+                            <Input
+                                id="pos-discount-value"
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                max={discountTypeInput === 'porcentaje' ? '100' : String(subtotal)}
+                                value={discountValueInput}
+                                onChange={(e) => setDiscountValueInput(e.target.value)}
+                                placeholder={discountTypeInput === 'porcentaje' ? 'Ej: 20' : 'Ej: 150.00'}
+                                autoFocus
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label htmlFor="pos-promo-name" className="text-xs font-semibold">
+                                {__('Nombre de la Promoción (Opcional)')}
+                            </Label>
+                            <Input
+                                id="pos-promo-name"
+                                type="text"
+                                value={promoNameInput}
+                                onChange={(e) => setPromoNameInput(e.target.value)}
+                                placeholder={__('Ej: Buen Fin 20%, Promo Cliente Frecuente...')}
+                            />
+                        </div>
+
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border text-xs space-y-1 font-mono">
+                            <div className="flex justify-between">
+                                <span className="text-muted-foreground font-sans">{__('Subtotal')}:</span>
+                                <span>{currencySymbol}{subtotal.toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-bold">
+                                <span className="font-sans">{__('Descuento')}:</span>
+                                <span>
+                                    -{currencySymbol}
+                                    {(
+                                        discountTypeInput === 'porcentaje'
+                                            ? Math.min(subtotal, Math.round((subtotal * (parseFloat(discountValueInput) || 0)) / 100 * 100) / 100)
+                                            : Math.min(subtotal, parseFloat(discountValueInput) || 0)
+                                    ).toFixed(2)}
+                                </span>
+                            </div>
+                            <div className="flex justify-between font-black text-sm border-t pt-1">
+                                <span className="font-sans">{__('Total Final')}:</span>
+                                <span>
+                                    {currencySymbol}
+                                    {Math.max(
+                                        0,
+                                        subtotal -
+                                            (discountTypeInput === 'porcentaje'
+                                                ? Math.min(subtotal, Math.round((subtotal * (parseFloat(discountValueInput) || 0)) / 100 * 100) / 100)
+                                                : Math.min(subtotal, parseFloat(discountValueInput) || 0))
+                                    ).toFixed(2)}
+                                </span>
+                            </div>
+                        </div>
+
+                        <DialogFooter className="gap-2">
+                            {effectiveDiscount > 0 && (
+                                <Button type="button" variant="destructive" size="sm" onClick={handleRemoveDiscount}>
+                                    {__('Quitar')}
+                                </Button>
+                            )}
+                            <Button type="button" variant="outline" size="sm" onClick={() => setIsDiscountModalOpen(false)}>
+                                {__('Cancelar')}
+                            </Button>
+                            <Button type="submit" size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                                {__('Aplicar Descuento')}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
         </>
     );
 }

@@ -255,7 +255,6 @@ export default function IndexReparaciones({
     // Pestañas de taller activas tal como en la imagen
     const workshopTabs = useMemo(() => [
         { value: 'recibido', label: __('RECIBIDO'), count: counts?.['recibido'] ?? 0 },
-        { value: 'en_diagnostico_presupuesto', label: __('EN DIAGNOSTICO Y PRESUPUESTO'), count: counts?.['en_diagnostico_presupuesto'] ?? 0 },
         { value: 'confirmacion_presupuesto', label: __('CONFIRMACION DE PRESUPUESTO'), count: counts?.['confirmacion_presupuesto'] ?? 0 },
         { value: 'espera_refaccion', label: __('ESPERA DE REFACCION'), count: counts?.['espera_refaccion'] ?? 0 },
         { value: 'en_reparacion', label: __('EN REPARACION'), count: counts?.['en_reparacion'] ?? 0 },

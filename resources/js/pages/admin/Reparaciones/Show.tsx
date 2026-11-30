@@ -2227,13 +2227,6 @@ export default function ShowReparacion({
                                 </Button>
                             </Link>
 
-                            {(orden.cliente?.telefono || orden.cliente_telefono) && (
-                                <Button size="sm" onClick={() => handleOpenWhatsAppModal()} className="h-10 gap-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/40">
-                                    <Send className="w-4 h-4" />
-                                    {__('WhatsApp')}
-                                </Button>
-                            )}
-
                             <Button size="sm" onClick={handleOpenEditDatosModal} variant="outline" className="h-10 gap-2 text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 border-purple-400/40 text-purple-100">
                                 <Pencil className="w-4 h-4 text-purple-300" />
                                 {__('Editar Datos')}
@@ -2242,27 +2235,14 @@ export default function ShowReparacion({
                             <Button
                                 size="sm"
                                 onClick={() => {
-                                    setPrintInitialView('cliente');
+                                    setPrintInitialView('ambos');
                                     setIsPrintModalOpen(true);
                                 }}
                                 variant="outline"
                                 className="h-10 gap-2 text-xs font-bold bg-white/10 hover:bg-white/20 border-white/20 text-white"
                             >
                                 <Printer className="w-4 h-4 text-blue-400" />
-                                {__('Imprimir Ticket')}
-                            </Button>
-
-                            <Button
-                                size="sm"
-                                onClick={() => {
-                                    setPrintInitialView('sticker');
-                                    setIsPrintModalOpen(true);
-                                }}
-                                variant="outline"
-                                className="h-10 gap-2 text-xs font-bold bg-indigo-500/20 hover:bg-indigo-500/30 border-indigo-400/40 text-indigo-100 shadow-md"
-                            >
-                                <Tag className="w-4 h-4 text-indigo-300" />
-                                {__('Sticker / Etiqueta')}
+                                {__('Imprimir Ticket / Etiqueta')}
                             </Button>
 
                             <a
@@ -2309,7 +2289,6 @@ export default function ShowReparacion({
                                                 </SelectTrigger>
                                                 <SelectContent>
                                                     <SelectItem value="recibido">🟡 1-RECIBIDO</SelectItem>
-                                                    <SelectItem value="en_diagnostico_presupuesto">🔍 2-EN DIAGNOSTICO Y PRESUPUESTO</SelectItem>
                                                     <SelectItem value="confirmacion_presupuesto">⏳ 3-CONFIRMACION DE PRESUPUESTO</SelectItem>
                                                     <SelectItem value="espera_refaccion">📦 4-ESPERA DE REFACCION</SelectItem>
                                                     <SelectItem value="en_reparacion">🛠️ 5-EN REPARACION</SelectItem>
@@ -2432,7 +2411,6 @@ export default function ShowReparacion({
                                                 </SelectTrigger>
                                                 <SelectContent>
                                                     <SelectItem value="recibido">🟡 1-RECIBIDO</SelectItem>
-                                                    <SelectItem value="en_diagnostico_presupuesto">🔍 2-EN DIAGNOSTICO Y PRESUPUESTO</SelectItem>
                                                     <SelectItem value="confirmacion_presupuesto">⏳ 3-CONFIRMACION DE PRESUPUESTO</SelectItem>
                                                     <SelectItem value="espera_refaccion">📦 4-ESPERA DE REFACCION</SelectItem>
                                                     <SelectItem value="en_reparacion">🛠️ 5-EN REPARACION</SelectItem>
@@ -2567,7 +2545,7 @@ export default function ShowReparacion({
                         )}
                     >
                         <Package className="w-4 h-4" />
-                        {__('Repuestos de Inventario')}
+                        {__('Ajuste Costo/Inventario')}
                         <Badge variant="secondary" className="ml-1 text-[10px] h-4 px-1.5 bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-200">
                             {repuestosItems.length}
                         </Badge>
