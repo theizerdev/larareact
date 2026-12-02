@@ -32,7 +32,7 @@ class StoreUserRequest extends FormRequest
             'pais_telefono_id' => ['nullable', 'exists:landlord.pais,id'],
             'status' => ['required', Rule::in(['activo', 'inactivo', 'suspendido'])],
             'empresa_id' => ['nullable', 'exists:landlord.empresas,id'],
-            'sucursal_id' => ['nullable', 'exists:sucursales,id'],
+            'sucursal_id' => ['nullable', 'exists:landlord.sucursales,id'],
             'roles' => ['array'],
             'send_welcome_whatsapp' => ['nullable', 'boolean'],
         ];

@@ -55,32 +55,31 @@ class UserController extends Controller
         $currentUser = auth()->user();
         $isSuperAdmin = $this->isSuperAdmin($currentUser);
 
-        // Scope strictly by empresa_id (superadmin can filter or defaults to active user's empresa)
-        $targetEmpresaId = ($isSuperAdmin && $request->filled('empresa_id'))
-            ? (int) $request->input('empresa_id')
-            : ($currentUser?->empresa_id ?: 1);
+        // Super Admin ve todos los usuarios de todas las empresas/sucursales salvo que aplique un filtro explícito.
+        // Otros usuarios quedan estrictamente acotados a su empresa (y a su sucursal si no administran sucursales).
+        $targetEmpresaId = null;
+        if ($isSuperAdmin) {
+            if ($request->filled('empresa_id') && $request->input('empresa_id') !== 'all') {
+                $targetEmpresaId = (int) $request->input('empresa_id');
+            }
+        } else {
+            $targetEmpresaId = $currentUser?->empresa_id ?: 1;
+        }
 
-        $query = User::with(['empresa', 'sucursal', 'roles', 'paisTelefono'])
-            ->where('empresa_id', $targetEmpresaId);
+        $query = User::with(['empresa', 'sucursal', 'roles', 'paisTelefono']);
+        $statsQuery = User::query();
 
-        $statsQuery = User::where('empresa_id', $targetEmpresaId);
+        if ($targetEmpresaId) {
+            $query->where('empresa_id', $targetEmpresaId);
+            $statsQuery->where('empresa_id', $targetEmpresaId);
+        }
 
         // Scope by sucursal_id
         $targetSucursalId = null;
-        if (! $isSuperAdmin && $currentUser?->sucursal_id) {
+        if (! $isSuperAdmin && ! $this->canManageCompanyBranches($currentUser) && $currentUser?->sucursal_id) {
             $targetSucursalId = $currentUser->sucursal_id;
-        } else {
-            if ($request->filled('sucursal_id') && $request->input('sucursal_id') !== 'all') {
-                $targetSucursalId = (int) $request->input('sucursal_id');
-            } elseif ($request->has('sucursal_id') && $request->input('sucursal_id') === 'all') {
-                $targetSucursalId = null;
-            } else {
-                if ($targetEmpresaId === (int) $currentUser?->empresa_id) {
-                    $targetSucursalId = $currentUser?->sucursal_id;
-                } else {
-                    $targetSucursalId = null;
-                }
-            }
+        } elseif ($request->filled('sucursal_id') && $request->input('sucursal_id') !== 'all') {
+            $targetSucursalId = (int) $request->input('sucursal_id');
         }
 
         if ($targetSucursalId) {
@@ -130,11 +129,15 @@ class UserController extends Controller
 
         $roles = $rolesQuery->get(['id', 'name', 'empresa_id']);
 
-        $sucursales = DB::connection('landlord')->table('sucursales')
+        $sucursalesQuery = DB::connection('landlord')->table('sucursales')
             ->where('status', true)
-            ->where('empresa_id', $targetEmpresaId)
-            ->orderBy('nombre')
-            ->get(['id', 'nombre', 'empresa_id']);
+            ->orderBy('nombre');
+
+        if ($targetEmpresaId) {
+            $sucursalesQuery->where('empresa_id', $targetEmpresaId);
+        }
+
+        $sucursales = $sucursalesQuery->get(['id', 'nombre', 'empresa_id']);
 
         return inertia('admin/Usuarios/Index', [
             'users' => UserResource::collection($users),
@@ -149,8 +152,8 @@ class UserController extends Controller
                 'search' => $search,
                 'status' => $status,
                 'role' => $roleName,
-                'empresa_id' => (string) $targetEmpresaId,
-                'sucursal_id' => $targetSucursalId ? (string) $targetSucursalId : ($request->input('sucursal_id') === 'all' ? 'all' : ''),
+                'empresa_id' => $targetEmpresaId ? (string) $targetEmpresaId : '',
+                'sucursal_id' => $targetSucursalId ? (string) $targetSucursalId : '',
                 'perPage' => (string) $perPage,
             ],
         ]);
@@ -177,13 +180,24 @@ class UserController extends Controller
                 }
             }
 
-            if (!empty($validated['sucursal_id']) && !empty($validated['empresa_id'])) {
+            if (! empty($validated['sucursal_id']) && ! empty($validated['empresa_id'])) {
                 $branchValid = DB::connection('landlord')->table('sucursales')
                     ->where('id', $validated['sucursal_id'])
                     ->where('empresa_id', $validated['empresa_id'])
                     ->exists();
                 if (! $branchValid) {
                     return back()->withErrors(['sucursal_id' => __('La sucursal seleccionada no pertenece a la empresa.')]);
+                }
+            } elseif (empty($validated['sucursal_id']) && ! empty($validated['empresa_id'])) {
+                // Si no se seleccionó sucursal, asignar automáticamente la sucursal principal/primera activa de la empresa
+                $defaultBranchId = DB::connection('landlord')->table('sucursales')
+                    ->where('empresa_id', $validated['empresa_id'])
+                    ->where('status', true)
+                    ->orderBy('id')
+                    ->value('id');
+
+                if ($defaultBranchId) {
+                    $validated['sucursal_id'] = $defaultBranchId;
                 }
             }
 
