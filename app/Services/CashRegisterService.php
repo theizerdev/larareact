@@ -186,6 +186,18 @@ class CashRegisterService
 
         $register->update($data);
 
+        try {
+            $goalNotifier = app(SalesGoalNotificationService::class);
+            $goalNotifier->notifyShiftClosedProgress($register, $financialSummary);
+            $goalNotifier->checkAndNotifyGoalAchieved(
+                $register->empresa_id,
+                $register->sucursal_id,
+                $register->closed_at ? Carbon::parse($register->closed_at) : Carbon::now()
+            );
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Error notificando avance de meta al cerrar caja #{$register->id}: " . $e->getMessage());
+        }
+
         return $register;
     }
 

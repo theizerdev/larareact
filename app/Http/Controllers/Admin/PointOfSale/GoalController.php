@@ -8,8 +8,11 @@ use App\Models\Pais;
 use App\Models\Sale;
 use App\Models\SalesGoal;
 use App\Models\Sucursal;
+use App\Services\SalesGoalNotificationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class GoalController extends Controller
 {
@@ -198,12 +201,15 @@ class GoalController extends Controller
             9 => 'Septiembre', 10 => 'Octubre', 11 => 'Noviembre', 12 => 'Diciembre'
         ];
 
+        $goalNotifier = app(SalesGoalNotificationService::class);
+        $sucursalFilterId = $sucursalId ? (int) $sucursalId : null;
+
         return inertia('admin/PointOfSale/Metas/Index', [
             'goal' => $goal,
             'filters' => [
                 'year' => $year,
                 'month' => $month,
-                'sucursal_id' => $sucursalId ? (int) $sucursalId : null,
+                'sucursal_id' => $sucursalFilterId,
             ],
             'actualSalesTotal' => $actualSalesTotal,
             'targetAmount' => $targetAmount,
@@ -215,10 +221,12 @@ class GoalController extends Controller
             'monthsList' => $monthsList,
             'sucursales' => $sucursales,
             'currencySymbol' => $this->getCurrencySymbol(),
+            'whatsappActive' => $goalNotifier->hasActiveWhatsApp($empresaId, $sucursalFilterId),
+            'notifiableCollaboratorsCount' => $goalNotifier->countNotifiableCollaborators($empresaId, $sucursalFilterId),
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, SalesGoalNotificationService $goalNotificationService)
     {
         $user = auth()->user();
 
@@ -229,6 +237,7 @@ class GoalController extends Controller
             'increment_percentage' => 'nullable|numeric|min:0',
             'target_amount' => 'required|numeric|min:0',
             'notes' => 'nullable|string',
+            'notificar_whatsapp' => 'nullable|boolean',
         ]);
 
         $empresaId = $user->empresa_id;
@@ -246,7 +255,15 @@ class GoalController extends Controller
             ->whereNotIn('estado', ['anulada', 'cancelada'])
             ->sum('total');
 
-        SalesGoal::updateOrCreate(
+        $existingGoal = SalesGoal::withoutGlobalScopes()
+            ->where('empresa_id', $empresaId)
+            ->where('sucursal_id', $sucursalId)
+            ->where('year', $validated['year'])
+            ->where('month', $validated['month'])
+            ->first();
+        $isUpdate = $existingGoal !== null;
+
+        $goal = SalesGoal::updateOrCreate(
             [
                 'empresa_id' => $empresaId,
                 'sucursal_id' => $sucursalId,
@@ -261,6 +278,47 @@ class GoalController extends Controller
             ]
         );
 
-        return back()->with('success', __('Meta de ventas guardada correctamente.'));
+        if (
+            Schema::hasColumn('sales_goals', 'achieved_notified_at')
+            && $goal->achieved_notified_at !== null
+            && $baseSales < (float) $goal->target_amount
+        ) {
+            $goal->update(['achieved_notified_at' => null]);
+        }
+
+        $notifType = 'success';
+        $message = __('Meta de ventas guardada correctamente.');
+        $shouldNotify = $request->has('notificar_whatsapp') ? $request->boolean('notificar_whatsapp') : true;
+
+        if ($shouldNotify && (float) $goal->target_amount > 0) {
+            try {
+                $waResult = $goalNotificationService->notifyGoalAssigned($goal, $baseSales, $isUpdate);
+                if (($waResult['sent'] ?? 0) > 0) {
+                    $message = __('Meta de ventas guardada correctamente. Se enviaron :count notificaciones por WhatsApp a los colaboradores.', [
+                        'count' => $waResult['sent'],
+                    ]);
+                } elseif (($waResult['reason'] ?? null) === 'whatsapp_inactive') {
+                    $notifType = 'warning';
+                    $message = __('Meta de ventas guardada correctamente. WhatsApp no está activo en la sucursal; no se enviaron notificaciones.');
+                } elseif (($waResult['reason'] ?? null) === 'no_collaborators') {
+                    $notifType = 'warning';
+                    $message = __('Meta de ventas guardada correctamente. No se encontraron colaboradores activos con teléfono para notificar.');
+                } elseif (($waResult['sent'] ?? 0) === 0 && ! empty($waResult['error'])) {
+                    $notifType = 'warning';
+                    $message = __('Meta de ventas guardada correctamente. No se pudo enviar WhatsApp: :error', [
+                        'error' => $waResult['error'],
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Error notificando meta de ventas #{$goal->id} por WhatsApp: " . $e->getMessage());
+            }
+        }
+
+        return back()
+            ->with('success', $message)
+            ->with('notification', [
+                'type' => $notifType,
+                'message' => $message,
+            ]);
     }
 }

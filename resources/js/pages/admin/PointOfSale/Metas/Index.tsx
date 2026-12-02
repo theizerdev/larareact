@@ -11,18 +11,20 @@ import {
     CheckCircle2,
     AlertCircle,
     Info,
+    MessageSquare,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo } from 'react';
 import { Breadcrumbs } from '@/components/breadcrumbs';
 import { ModuleHeader } from '@/components/module-header';
 import { StatCard } from '@/components/stat-card';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useTranslate } from '@/hooks/use-translate';
 import { cn } from '@/lib/utils';
-import { notifySuccess, notifyError } from '@/utils/notifications';
+import { notifySuccess, notifyError, notifyWarning } from '@/utils/notifications';
 
 interface WeekBreakdown {
     semana: string;
@@ -71,6 +73,8 @@ interface MetasPageProps {
     monthsList: Record<number, string>;
     sucursales: Sucursal[];
     currencySymbol: string;
+    whatsappActive?: boolean;
+    notifiableCollaboratorsCount?: number;
 }
 
 export default function MetasIndexPage({
@@ -86,6 +90,8 @@ export default function MetasIndexPage({
     monthsList,
     sucursales,
     currencySymbol = '$',
+    whatsappActive = false,
+    notifiableCollaboratorsCount = 0,
 }: MetasPageProps) {
     const { __ } = useTranslate();
 
@@ -110,6 +116,7 @@ export default function MetasIndexPage({
         increment_percentage: initialIncrementPercentage,
         target_amount: initialTargetAmount,
         notes: goal?.notes || '',
+        notificar_whatsapp: true,
     });
 
     // Actualizar formulario al cambiar filtros desde props o recibir nueva meta
@@ -174,7 +181,21 @@ export default function MetasIndexPage({
         e.preventDefault();
         post('/admin/pos/metas', {
             preserveScroll: true,
-            onSuccess: () => {
+            onSuccess: (page) => {
+                const notif = (page.props as { notification?: { type?: string; message?: string } })?.notification;
+
+                if (notif?.message) {
+                    if (notif.type === 'error') {
+                        notifyError(notif.message);
+                    } else if (notif.type === 'warning') {
+                        notifyWarning(notif.message);
+                    } else {
+                        notifySuccess(notif.message);
+                    }
+
+                    return;
+                }
+
                 notifySuccess(__('Meta de ventas actualizada correctamente.'));
             },
             onError: () => {
@@ -392,6 +413,38 @@ export default function MetasIndexPage({
                                 <Save className="mr-2 h-4 w-4" />
                                 {__('Guardar Meta')}
                             </Button>
+                        </div>
+
+                        {/* Opción de notificación por WhatsApp a colaboradores */}
+                        <div className="col-span-full flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                                <Checkbox
+                                    checked={Boolean(data.notificar_whatsapp)}
+                                    onCheckedChange={(checked) => setData('notificar_whatsapp', checked === true)}
+                                />
+                                <MessageSquare className="h-3.5 w-3.5 text-emerald-600" />
+                                <span>{__('Notificar a los colaboradores por WhatsApp al guardar')}</span>
+                            </label>
+                            <span
+                                className={cn(
+                                    'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium',
+                                    whatsappActive
+                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                )}
+                            >
+                                {whatsappActive ? (
+                                    <>
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        {`${notifiableCollaboratorsCount} ${__('colaborador(es) con teléfono')}`}
+                                    </>
+                                ) : (
+                                    <>
+                                        <AlertCircle className="h-3.5 w-3.5" />
+                                        {__('WhatsApp desactivado en la sucursal')}
+                                    </>
+                                )}
+                            </span>
                         </div>
                     </form>
                 </div>

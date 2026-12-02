@@ -420,6 +420,13 @@ class SaleService
             }
         }
 
+        // Verificar si la venta cumplió la meta de ventas mensual y notificar por WhatsApp
+        try {
+            app(SalesGoalNotificationService::class)->checkAndNotifyGoalAchievedForSale($sale);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Error notificando cumplimiento de meta de ventas en venta #{$sale->codigo_ticket}: " . $e->getMessage());
+        }
+
         return $sale;
     }
 

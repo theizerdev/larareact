@@ -22,6 +22,7 @@ class SalesGoal extends Model
         'increment_percentage',
         'target_amount',
         'notes',
+        'achieved_notified_at',
     ];
 
     protected $casts = [
@@ -30,6 +31,7 @@ class SalesGoal extends Model
         'base_sales' => 'float',
         'increment_percentage' => 'float',
         'target_amount' => 'float',
+        'achieved_notified_at' => 'datetime',
     ];
 
     public function empresa(): BelongsTo
