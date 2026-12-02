@@ -2427,4 +2427,55 @@ class ReparacionController extends Controller
             ],
         ]);
     }
+
+    /**
+     * Marca una o todas las confirmaciones/rechazos de presupuesto del portal web como leídas para el usuario actual.
+     */
+    public function markPortalConfirmationsRead(Request $request)
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['ok' => false], 401);
+        }
+
+        $empresaId = $user->empresa_id;
+        $seenKey = "portal_budget_seen:{$empresaId}:{$user->id}";
+        $seenIds = \Illuminate\Support\Facades\Cache::store('file')->get($seenKey, []);
+        if (! is_array($seenIds)) {
+            $seenIds = [];
+        }
+
+        $historialId = $request->input('historial_id');
+        if ($historialId) {
+            $seenIds[] = (int) $historialId;
+        } else {
+            $ids = \App\Models\OrdenReparacionHistorial::query()
+                ->whereNull('user_id')
+                ->where(function ($q) {
+                    $q->where('comentario', 'like', '%Presupuesto APROBADO%')
+                        ->orWhere('comentario', 'like', '%Presupuesto RECHAZADO%');
+                })
+                ->whereHas('orden', function ($q) use ($empresaId) {
+                    if ($empresaId) {
+                        $q->where('empresa_id', $empresaId);
+                    }
+                })
+                ->orderByDesc('created_at')
+                ->limit(100)
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            $seenIds = array_merge($seenIds, $ids);
+        }
+
+        $seenIds = array_values(array_unique(array_slice($seenIds, -200)));
+        \Illuminate\Support\Facades\Cache::store('file')->forever($seenKey, $seenIds);
+
+        if ($request->wantsJson() && ! $request->header('X-Inertia')) {
+            return response()->json(['ok' => true]);
+        }
+
+        return back();
+    }
 }

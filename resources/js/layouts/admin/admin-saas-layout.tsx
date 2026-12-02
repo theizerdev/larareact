@@ -1,7 +1,8 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import {
     Bell,
     Check,
+    CheckCircle2,
     ChevronLeft,
     ChevronRight,
     ChevronDown,
@@ -9,6 +10,7 @@ import {
     Home,
     LayoutDashboard,
     LogOut,
+    Mail,
     Monitor,
     Moon,
     Search,
@@ -19,6 +21,7 @@ import {
     Globe,
     Menu,
     X,
+    XCircle,
     Activity,
     Link2,
     AlertTriangle,
@@ -355,6 +358,48 @@ export default function AdminSaasLayout({
     };
 
     const lowStockCount = (page.props as any).low_stock_count as number ?? 0;
+    const portalBudgetData = (page.props as any).portal_budget_responses as {
+        unread_count: number;
+        items: Array<{
+            id: number;
+            orden_id: number;
+            numero_orden: string;
+            cliente_nombre: string;
+            dispositivo: string;
+            costo_estimado: number;
+            decision: 'aprobado' | 'rechazado';
+            comentario: string;
+            created_at: string | null;
+            read: boolean;
+        }>;
+    } | undefined;
+    const portalResponses = portalBudgetData?.items ?? [];
+    const [locallyReadPortalIds, setLocallyReadPortalIds] = React.useState<number[]>([]);
+    const portalUnreadCount = portalResponses.filter(
+        (item) => !item.read && !locallyReadPortalIds.includes(item.id),
+    ).length;
+
+    const markPortalResponseRead = (historialId?: number) => {
+        if (historialId) {
+            setLocallyReadPortalIds((prev) =>
+                prev.includes(historialId) ? prev : [...prev, historialId],
+            );
+        } else {
+            setLocallyReadPortalIds(portalResponses.map((r) => r.id));
+        }
+
+        const csrfToken =
+            document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        fetch('/admin/reparaciones/portal-confirmations/mark-read', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+            body: JSON.stringify(historialId ? { historial_id: historialId } : {}),
+        }).catch(() => {});
+    };
 
     const [notifications, setNotifications] = React.useState<any[]>([]);
 
@@ -1241,6 +1286,121 @@ export default function AdminSaasLayout({
                                             <Check className="ml-auto size-4" />
                                         )}
                                     </DropdownMenuItem>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+
+                            {/* Portal Web Budget Confirmations (Mail / Carta) */}
+                            <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="relative"
+                                        title={__('Confirmaciones de presupuesto desde el portal web')}
+                                    >
+                                        <Mail className="size-5" />
+                                        {portalUnreadCount > 0 && (
+                                            <span className="absolute top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white ring-2 ring-background">
+                                                {portalUnreadCount > 9
+                                                    ? '9+'
+                                                    : portalUnreadCount}
+                                            </span>
+                                        )}
+                                    </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent
+                                    align="end"
+                                    className="w-80 sm:w-96"
+                                >
+                                    <div className="flex items-center justify-between px-3 py-2">
+                                        <p className="text-sm font-semibold flex items-center gap-1.5">
+                                            <Mail className="size-4 text-emerald-600" />
+                                            {__('Confirmaciones del Portal')}
+                                        </p>
+                                        {portalUnreadCount > 0 && (
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                className="h-auto px-2 py-1 text-xs"
+                                                onClick={() => markPortalResponseRead()}
+                                            >
+                                                {__('Marcar todo leído')}
+                                            </Button>
+                                        )}
+                                    </div>
+                                    <DropdownMenuSeparator />
+                                    <div className="max-h-80 overflow-y-auto divide-y">
+                                        {portalResponses.length === 0 ? (
+                                            <div className="px-3 py-6 text-center text-sm text-muted-foreground">
+                                                {__('Sin confirmaciones recientes del portal web')}
+                                            </div>
+                                        ) : (
+                                            portalResponses.map((item) => {
+                                                const isRead =
+                                                    item.read ||
+                                                    locallyReadPortalIds.includes(item.id);
+                                                const isApproved = item.decision === 'aprobado';
+                                                return (
+                                                    <div
+                                                        key={item.id}
+                                                        onClick={() => {
+                                                            if (!isRead) {
+                                                                markPortalResponseRead(item.id);
+                                                            }
+                                                            router.visit(`/admin/reparaciones/${item.orden_id}`);
+                                                        }}
+                                                        className={cn(
+                                                            'flex items-start gap-3 px-3 py-3 cursor-pointer transition-colors hover:bg-muted/60',
+                                                            !isRead &&
+                                                                (isApproved
+                                                                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
+                                                                    : 'bg-rose-50/70 dark:bg-rose-950/30'),
+                                                        )}
+                                                    >
+                                                        <div className="mt-0.5 shrink-0">
+                                                            {isApproved ? (
+                                                                <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                                                            ) : (
+                                                                <XCircle className="size-4 text-rose-600 dark:text-rose-400" />
+                                                            )}
+                                                        </div>
+                                                        <div className="flex-1 min-w-0 space-y-0.5">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span className="text-xs font-bold truncate">
+                                                                    {item.numero_orden} · {item.cliente_nombre}
+                                                                </span>
+                                                                {!isRead && (
+                                                                    <span className="size-2 rounded-full bg-emerald-500 shrink-0" />
+                                                                )}
+                                                            </div>
+                                                            <p
+                                                                className={cn(
+                                                                    'text-xs font-semibold',
+                                                                    isApproved
+                                                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                                                        : 'text-rose-700 dark:text-rose-400',
+                                                                )}
+                                                            >
+                                                                {isApproved
+                                                                    ? __('Aprobó la cotización desde el portal')
+                                                                    : __('Rechazó la cotización desde el portal')}
+                                                            </p>
+                                                            {item.dispositivo && (
+                                                                <p className="text-[11px] text-muted-foreground truncate">
+                                                                    {item.dispositivo}
+                                                                </p>
+                                                            )}
+                                                            {item.created_at && (
+                                                                <p className="text-[10px] text-muted-foreground">
+                                                                    {new Date(item.created_at).toLocaleString()}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })
+                                        )}
+                                    </div>
                                 </DropdownMenuContent>
                             </DropdownMenu>
 

@@ -90,6 +90,7 @@ class SaleController extends Controller
                     'nombre' => $displayName,
                     'codigo' => $p->sku ?? $p->codigo_barras ?? "PRD-{$p->id}",
                     'precio' => (float) ($p->precio_venta ?? 0),
+                    'precio_mayoreo' => (float) ($p->precio_mayoreo ?? 0),
                     'stock' => $p->usa_inventario ? ($p->stock ?? 0) : null,
                 ];
             });

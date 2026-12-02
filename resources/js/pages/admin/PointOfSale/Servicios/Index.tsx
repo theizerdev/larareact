@@ -72,6 +72,8 @@ interface Props {
     filters: {
         search?: string;
         status?: string;
+        marca_id?: string;
+        modelo_id?: string;
         perPage?: string;
     };
 }
@@ -83,20 +85,31 @@ export default function Index({ servicios, categorias = [], marcas = [], currenc
 
     // Filtros
     const [searchTerm, setSearchTerm] = useState(filters.search || '');
+    const [marcaFilter, setMarcaFilter] = useState(filters.marca_id || '');
+    const [modeloFilter, setModeloFilter] = useState(filters.modelo_id || '');
     const [statusFilter, setStatusFilter] = useState(filters.status || '');
     const [perPageFilter, setPerPageFilter] = useState(filters.perPage || '10');
+
+    const selectedFilterMarca = marcas.find((m) => String(m.id) === String(marcaFilter));
+    const filterModelos = selectedFilterMarca?.modelos || [];
 
     React.useEffect(() => {
         const timer = setTimeout(() => {
             router.get(
                 window.location.pathname,
-                cleanParams({ search: searchTerm, status: statusFilter, perPage: perPageFilter }),
+                cleanParams({
+                    search: searchTerm,
+                    marca_id: marcaFilter,
+                    modelo_id: modeloFilter,
+                    status: statusFilter,
+                    perPage: perPageFilter,
+                }),
                 { preserveState: true, preserveScroll: true }
             );
         }, 300);
 
         return () => clearTimeout(timer);
-    }, [searchTerm, statusFilter, perPageFilter]);
+    }, [searchTerm, marcaFilter, modeloFilter, statusFilter, perPageFilter]);
 
     const breadcrumbs = [
         { title: __('Dashboard'), href: '/admin/dashboard' },
@@ -316,10 +329,59 @@ export default function Index({ servicios, categorias = [], marcas = [], currenc
                         <FilterField label={__('Buscar')}>
                             <Input
                                 placeholder={__('Buscar por servicio, marca, modelo, código...')}
-                                className="w-full md:w-96"
+                                className="w-full md:w-72"
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
                             />
+                        </FilterField>
+                        <FilterField label={__('Marca')}>
+                            <Select
+                                value={marcaFilter}
+                                onValueChange={(val) => {
+                                    setMarcaFilter(val);
+                                    setModeloFilter('');
+                                }}
+                            >
+                                <SelectTrigger className="w-full md:w-48">
+                                    <SelectValue placeholder={__('Todas las marcas')} />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="">{__('Todas las marcas')}</SelectItem>
+                                    {marcas.map((m) => (
+                                        <SelectItem key={m.id} value={String(m.id)}>
+                                            {m.nombre}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </FilterField>
+                        <FilterField label={__('Modelo')}>
+                            <Select
+                                value={modeloFilter}
+                                onValueChange={setModeloFilter}
+                                disabled={!marcaFilter || filterModelos.length === 0}
+                            >
+                                <SelectTrigger className="w-full md:w-52">
+                                    <SelectValue
+                                        placeholder={
+                                            !marcaFilter
+                                                ? __('Seleccione marca...')
+                                                : filterModelos.length === 0
+                                                    ? __('Sin modelos')
+                                                    : __('Todos los modelos')
+                                        }
+                                    />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="">{__('Todos los modelos')}</SelectItem>
+                                    {filterModelos.map((mo) => (
+                                        <SelectItem key={mo.id} value={String(mo.id)}>
+                                            {mo.nombre_comercial}
+                                            {mo.codigo_modelo ? ` (${mo.codigo_modelo})` : ''}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
                         </FilterField>
                         <FilterField label={__('Estado')}>
                             <Select value={statusFilter} onValueChange={setStatusFilter}>

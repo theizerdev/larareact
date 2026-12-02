@@ -281,7 +281,6 @@ interface Props {
 
 export const WORKSHOP_DETAILED_STATES = [
     { key: 'recibido', label: '1-Recibido', shortLabel: 'Recibido', step: '1', active: 'bg-blue-600 text-white border-blue-400' },
-    { key: 'en_diagnostico_presupuesto', label: '2-Diagnóstico y Presupuesto', shortLabel: 'Diagnóstico', step: '2', active: 'bg-indigo-600 text-white border-indigo-400' },
     { key: 'confirmacion_presupuesto', label: '3-Confirmación Presupuesto', shortLabel: 'Conf. Presup.', step: '3', active: 'bg-purple-600 text-white border-purple-400' },
     { key: 'espera_refaccion', label: '4-Espera de Refacción', shortLabel: 'Espera Refac.', step: '4', active: 'bg-orange-600 text-white border-orange-400' },
     { key: 'en_reparacion', label: '5-En Reparación', shortLabel: 'En Reparación', step: '5', active: 'bg-amber-600 text-white border-amber-400' },

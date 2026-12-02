@@ -34,7 +34,7 @@ export function OpenCashRegisterModal() {
 
     const { data, setData, post, processing, errors, reset } = useForm({
         opening_amount: '0.00',
-        valor_dolar: '20.00',
+        valor_dolar: '',
     });
 
     const handleSyncBcv = async () => {

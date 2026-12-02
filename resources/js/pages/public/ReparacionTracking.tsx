@@ -105,7 +105,6 @@ interface Props {
 
 const MILESTONES = [
     { key: 'recibido', label: '1-RECIBIDO', desc: 'Equipo recibido en recepción' },
-    { key: 'en_diagnostico_presupuesto', label: '2-EN DIAGNOSTICO', desc: 'Evaluación técnica y diagnóstico' },
     { key: 'confirmacion_presupuesto', label: '3-PRESUPUESTO', desc: 'Aprobación del cliente' },
     { key: 'espera_refaccion', label: '4-ESPERA REFACCIÓN', desc: 'En espera de repuestos' },
     { key: 'en_reparacion', label: '5-EN REPARACIÓN', desc: 'Intervención técnica en taller' },

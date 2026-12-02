@@ -109,6 +109,63 @@ class HandleInertiaRequests extends Middleware
                     ->whereColumn('stock', '<=', 'stock_minimo')
                     ->count()
                 : 0,
+            'portal_budget_responses' => fn () => (function () use ($request) {
+                $user = $request->user();
+                if (! $user) {
+                    return ['unread_count' => 0, 'items' => []];
+                }
+
+                try {
+                    $empresaId = $user->empresa_id;
+                    $seenKey = "portal_budget_seen:{$empresaId}:{$user->id}";
+                    $seenIds = \Illuminate\Support\Facades\Cache::store('file')->get($seenKey, []);
+                    if (! is_array($seenIds)) {
+                        $seenIds = [];
+                    }
+
+                    $records = \App\Models\OrdenReparacionHistorial::query()
+                        ->whereNull('user_id')
+                        ->where(function ($q) {
+                            $q->where('comentario', 'like', '%Presupuesto APROBADO%')
+                                ->orWhere('comentario', 'like', '%Presupuesto RECHAZADO%');
+                        })
+                        ->whereHas('orden', function ($q) use ($empresaId) {
+                            if ($empresaId) {
+                                $q->where('empresa_id', $empresaId);
+                            }
+                        })
+                        ->with(['orden' => function ($q) {
+                            $q->select('id', 'numero_orden', 'cliente_nombre', 'marca_nombre', 'modelo_nombre', 'costo_estimado', 'estado_orden');
+                        }])
+                        ->orderByDesc('created_at')
+                        ->limit(20)
+                        ->get();
+
+                    $items = $records->map(function ($h) use ($seenIds) {
+                        $isApproved = str_contains((string) $h->comentario, 'APROBADO');
+                        $orden = $h->orden;
+                        return [
+                            'id' => $h->id,
+                            'orden_id' => $h->orden_id,
+                            'numero_orden' => $orden?->numero_orden ?? "ORD-{$h->orden_id}",
+                            'cliente_nombre' => $orden?->cliente_nombre ?? 'Cliente',
+                            'dispositivo' => trim(($orden?->marca_nombre ?? '') . ' ' . ($orden?->modelo_nombre ?? '')),
+                            'costo_estimado' => (float) ($orden?->costo_estimado ?? 0),
+                            'decision' => $isApproved ? 'aprobado' : 'rechazado',
+                            'comentario' => $h->comentario,
+                            'created_at' => $h->created_at?->toIso8601String(),
+                            'read' => in_array($h->id, $seenIds, true),
+                        ];
+                    })->values();
+
+                    return [
+                        'unread_count' => $items->where('read', false)->count(),
+                        'items' => $items,
+                    ];
+                } catch (\Throwable $e) {
+                    return ['unread_count' => 0, 'items' => []];
+                }
+            })(),
             'whatsapp_needs_scan' => fn () => (function () use ($request, $empresa) {
                 $sucursal = $request->user()?->sucursal ?? $empresa?->sucursales()->first();
                 return $sucursal

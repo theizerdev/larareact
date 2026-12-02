@@ -75,7 +75,7 @@ class CashRegisterController extends Controller
 
         return inertia('admin/PointOfSale/CashRegisters/Index', [
             'cajas' => CashRegisterResource::collection($cajas),
-            'activeRegister' => $activeRegister ? new CashRegisterResource($activeRegister) : null,
+            'activeRegister' => $activeRegister ? (new CashRegisterResource($activeRegister))->resolve() : null,
             'currencySymbol' => $this->getCurrencySymbol(),
             'filters' => $request->only(['search', 'status', 'perPage']),
         ]);

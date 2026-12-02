@@ -643,7 +643,11 @@ export default function CreateReparacion({
         costo_estimado: '0',
         anticipo: '0',
         garantia_dias: '30',
-        fecha_prometida: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16),
+        fecha_prometida: (() => {
+            const now = new Date();
+            const offsetMs = now.getTimezoneOffset() * 60000;
+            return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
+        })(),
         evidencias_fotos: { frente: '', trasero: '', borde_sup: '', borde_inf: '' },
     });
 

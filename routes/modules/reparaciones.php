@@ -20,6 +20,8 @@ Route::middleware(['verified'])->group(function () {
         ->name('reparaciones.check-imei');
     Route::get('reparaciones/api-find', [ReparacionController::class, 'apiFind'])
         ->name('reparaciones.api-find');
+    Route::post('reparaciones/portal-confirmations/mark-read', [ReparacionController::class, 'markPortalConfirmationsRead'])
+        ->name('reparaciones.portal-confirmations.mark-read');
 
     // ── GESTIÓN DE CHECKLIST DE PRESERVICIO / INSPECCIÓN POR EMPRESA/SUCURSAL (Debe ir antes de resource) ──
     Route::get('reparaciones/preservicio-config', [ReparacionPreservicioChecklistController::class, 'indexPage'])
