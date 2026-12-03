@@ -814,6 +814,11 @@ export default function IndexReparaciones({
                             <Calendar className="w-3 h-3" />
                             <span>{formatDate(o.fecha_recepcion || o.created_at)}</span>
                         </div>
+                        {sucursales.length > 1 && o.sucursal?.nombre && (
+                            <span className="inline-flex w-fit items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+                                {o.sucursal.nombre}
+                            </span>
+                        )}
                         {timing && (
                             <span
                                 className={cn(
@@ -873,26 +878,22 @@ export default function IndexReparaciones({
                 </div>
             ),
         },
-        ...(!isTecnicoOnly
-            ? [
-                  {
-                      header: __('Técnico'),
-                      dropdownLabel: __('Técnico'),
-                      hideOn: 'tablet' as const,
-                      cell: (o: Orden) =>
-                          o.tecnico?.name ? (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  <UserRound className="w-3.5 h-3.5 text-slate-400" />
-                                  {o.tecnico.name}
-                              </span>
-                          ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 whitespace-nowrap">
-                                  {__('Sin asignar')}
-                              </span>
-                          ),
-                  } as ColumnDef<Orden>,
-              ]
-            : []),
+        {
+            header: __('Técnico'),
+            dropdownLabel: __('Técnico'),
+            hideOn: 'tablet' as const,
+            cell: (o: Orden) =>
+                o.tecnico?.name ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        <UserRound className="w-3.5 h-3.5 text-slate-400" />
+                        {o.tecnico.name}
+                    </span>
+                ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 whitespace-nowrap">
+                        {__('Sin asignar')}
+                    </span>
+                ),
+        },
         {
             header: __('Estado'),
             dropdownLabel: __('Estado'),
@@ -1010,7 +1011,7 @@ export default function IndexReparaciones({
                 {/* ENCABEZADO ESTÁNDAR DEL MÓDULO */}
                 <ModuleHeader
                     icon={<Wrench className="h-6 w-6 text-white" />}
-                    title={isTecnicoOnly ? __('Mis Órdenes de Reparación') : __('Taller & Servicio Técnico')}
+                    title={__('Taller & Servicio Técnico')}
                     description={__('Recepción de equipos, estado de taller, trazabilidad de repuestos y notificaciones vía WhatsApp.')}
                     colorClassName="bg-purple-600"
                 >
@@ -1172,7 +1173,6 @@ export default function IndexReparaciones({
                                 onChange={setTecnicoId}
                                 placeholder={__('Todos los técnicos')}
                                 searchPlaceholder={__('Buscar técnico...')}
-                                disabled={isTecnicoOnly}
                             />
                         </FilterField>
 

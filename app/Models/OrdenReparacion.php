@@ -136,6 +136,21 @@ class OrdenReparacion extends Model
         'post_servicio_json' => 'array',
     ];
 
+    public function resolveRouteBinding($value, $field = null)
+    {
+        $query = static::withoutGlobalScope('multitenancy')
+            ->where($field ?? $this->getRouteKeyName(), $value);
+
+        if (auth()->check()) {
+            $user = auth()->user();
+            if ($user && ! $user->isSuperAdmin() && $user->empresa_id) {
+                $query->where('empresa_id', $user->empresa_id);
+            }
+        }
+
+        return $query->first();
+    }
+
     public function empresa(): BelongsTo
     {
         return $this->belongsTo(Empresa::class);
@@ -143,22 +158,22 @@ class OrdenReparacion extends Model
 
     public function sucursal(): BelongsTo
     {
-        return $this->belongsTo(Sucursal::class);
+        return $this->belongsTo(Sucursal::class)->withoutGlobalScope('multitenancy');
     }
 
     public function cliente(): BelongsTo
     {
-        return $this->belongsTo(Cliente::class);
+        return $this->belongsTo(Cliente::class)->withoutGlobalScope('multitenancy');
     }
 
     public function marca(): BelongsTo
     {
-        return $this->belongsTo(Marca::class);
+        return $this->belongsTo(Marca::class)->withoutGlobalScope('multitenancy');
     }
 
     public function modelo(): BelongsTo
     {
-        return $this->belongsTo(Modelo::class);
+        return $this->belongsTo(Modelo::class)->withoutGlobalScope('multitenancy');
     }
 
     public function tecnico(): BelongsTo
@@ -168,7 +183,7 @@ class OrdenReparacion extends Model
 
     public function sale(): BelongsTo
     {
-        return $this->belongsTo(Sale::class);
+        return $this->belongsTo(Sale::class)->withoutGlobalScope('multitenancy');
     }
 
     public function items(): HasMany
@@ -188,11 +203,11 @@ class OrdenReparacion extends Model
 
     public function empleado(): BelongsTo
     {
-        return $this->belongsTo(Empleado::class, 'empleado_id');
+        return $this->belongsTo(Empleado::class, 'empleado_id')->withoutGlobalScope('multitenancy');
     }
 
     public function comisionPago(): BelongsTo
     {
-        return $this->belongsTo(ComisionPago::class, 'comision_pago_id');
+        return $this->belongsTo(ComisionPago::class, 'comision_pago_id')->withoutGlobalScope('multitenancy');
     }
 }

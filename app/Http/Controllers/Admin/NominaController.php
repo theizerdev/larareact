@@ -315,7 +315,7 @@ class NominaController extends Controller
         $inicio = Carbon::parse($periodoInicio)->startOfDay();
         $fin = Carbon::parse($periodoFin)->endOfDay();
 
-        $reparaciones = OrdenReparacion::query()
+        $reparaciones = OrdenReparacion::withoutGlobalScope('multitenancy')
             ->with([
                 'sale:id,total,monto_recibido,cambio',
                 'sale.payments:id,sale_id,monto',

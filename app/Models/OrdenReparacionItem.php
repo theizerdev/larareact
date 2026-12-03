@@ -37,11 +37,11 @@ class OrdenReparacionItem extends Model
 
     public function producto(): BelongsTo
     {
-        return $this->belongsTo(Producto::class, 'producto_id');
+        return $this->belongsTo(Producto::class, 'producto_id')->withoutGlobalScope('multitenancy');
     }
 
     public function servicio(): BelongsTo
     {
-        return $this->belongsTo(Servicio::class, 'servicio_id');
+        return $this->belongsTo(Servicio::class, 'servicio_id')->withoutGlobalScope('multitenancy');
     }
 }

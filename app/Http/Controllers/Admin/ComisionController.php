@@ -53,7 +53,7 @@ class ComisionController extends Controller
 
         $empleadoIdFilter = $request->input('empleado_id');
         if ($isVendedor && !$isAdmin) {
-            $currentEmp = $user->empleado ?? Empleado::where('user_id', $user->id)->first();
+            $currentEmp = $user->empleado ?? Empleado::withoutGlobalScope('multitenancy')->where('user_id', $user->id)->first();
             $empleadoIdFilter = $currentEmp?->id ?? -1;
         }
 
@@ -76,7 +76,7 @@ class ComisionController extends Controller
             $empleadosList = $empleadosList->where('id', $empleadoIdFilter)->values();
         }
 
-        $sucursales = Sucursal::query()
+        $sucursales = Sucursal::withoutGlobalScope('multitenancy')
             ->when($empresaId, fn ($q) => $q->where('empresa_id', $empresaId))
             ->get(['id', 'nombre']);
 
@@ -115,8 +115,15 @@ class ComisionController extends Controller
     /**
      * Obtener ventas y reparaciones pendientes para un colaborador (AJAX para el modal de liquidación).
      */
-    public function pendingSales(Empleado $empleado)
+    public function pendingSales($empleado)
     {
+        $user = auth()->user();
+        $empleado = Empleado::withoutGlobalScope('multitenancy')->findOrFail($empleado);
+
+        if ($user && !$user->isSuperAdmin() && $user->empresa_id && (int) $empleado->empresa_id !== (int) $user->empresa_id) {
+            abort(403, 'No autorizado para consultar comisiones de otra empresa.');
+        }
+
         $items = $this->commissionService->getPendingItemsForEmployee($empleado);
         return response()->json([
             'empleado' => [
@@ -157,7 +164,11 @@ class ComisionController extends Controller
             'notas' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $empleado = Empleado::findOrFail($validated['empleado_id']);
+        $empleado = Empleado::withoutGlobalScope('multitenancy')->findOrFail($validated['empleado_id']);
+
+        if ($user && !$user->isSuperAdmin() && $user->empresa_id && (int) $empleado->empresa_id !== (int) $user->empresa_id) {
+            abort(403, 'No autorizado para liquidar comisiones de otra empresa.');
+        }
 
         $pago = $this->commissionService->liquidateCommissions(
             $empleado,
@@ -185,8 +196,15 @@ class ComisionController extends Controller
     /**
      * Obtener ticket de comprobante de liquidación.
      */
-    public function ticket(ComisionPago $comisionPago)
+    public function ticket($comisionPago)
     {
+        $user = auth()->user();
+        $comisionPago = ComisionPago::withoutGlobalScope('multitenancy')->findOrFail($comisionPago);
+
+        if ($user && !$user->isSuperAdmin() && $user->empresa_id && (int) $comisionPago->empresa_id !== (int) $user->empresa_id) {
+            abort(403, 'No autorizado para consultar este comprobante.');
+        }
+
         $ticketData = $this->commissionService->getTicketData($comisionPago);
         return response()->json($ticketData);
     }

@@ -51,9 +51,9 @@ class EmployeeService
     /**
      * Obtener lista de empleados activos para selectores en POS / Terminal.
      */
-    public function getActiveEmployees(?int $empresaId = null, ?int $sucursalId = null): Collection
+    public function getActiveEmployees(?int $empresaId = null, int|string|null $sucursalId = null): Collection
     {
-        return Empleado::query()
+        return Empleado::withoutGlobalScope('multitenancy')
             ->when($empresaId, fn ($q) => $q->where('empresa_id', $empresaId))
             ->when($sucursalId && $sucursalId !== 'all', fn ($q) => $q->where('sucursal_id', (int) $sucursalId))
             ->where('estado', true)

@@ -66,15 +66,18 @@ class ReparacionController extends Controller
             ->orderBy('nombre')
             ->get(['id', 'nombre']);
 
-        // Determinar sucursal activa o seleccionada
+        // Determinar sucursal activa o seleccionada (permitiendo crossover entre sucursales de la misma empresa)
+        $validSucursalIds = $sucursales->pluck('id')->map(fn($id) => (int)$id)->all();
         $requestedSucursal = $request->input('sucursal_id');
         $sucursalId = null;
         if ($requestedSucursal === 'all') {
-            $sucursalId = $isAdmin ? 'all' : ($user->sucursal_id ? (int)$user->sucursal_id : null);
+            $sucursalId = 'all';
         } elseif (is_numeric($requestedSucursal)) {
-            $sucursalId = (int)$requestedSucursal;
-            if (!$isAdmin && $user->sucursal_id && $user->sucursal_id != $sucursalId) {
-                $sucursalId = (int)$user->sucursal_id;
+            $candidateSucursalId = (int)$requestedSucursal;
+            if (in_array($candidateSucursalId, $validSucursalIds, true)) {
+                $sucursalId = $candidateSucursalId;
+            } else {
+                $sucursalId = $user->sucursal_id ? (int)$user->sucursal_id : ($sucursales->first()?->id ?? null);
             }
         } else {
             $sucursalId = $user->sucursal_id ? (int)$user->sucursal_id : ($isAdmin ? 'all' : ($sucursales->first()?->id ?? null));
@@ -93,17 +96,14 @@ class ReparacionController extends Controller
         // Filtros comunes (se aplican tanto al listado como a los conteos por estado)
         $folioCandidates = [];
         $applyFilters = function ($query) use (
-            $sucursalId, $isTecnicoOnly, $isAdmin, $user, $tecnicoId, $from, $to, $year, $month,
+            $sucursalId, $tecnicoId, $from, $to, $year, $month,
             $search, $marcaId, $modeloId, $categoriaId, &$folioCandidates
         ) {
             if ($sucursalId && $sucursalId !== 'all') {
                 $query->where('sucursal_id', $sucursalId);
             }
 
-            // Si es exclusivamente rol Técnico (sin permisos de Administrador), mostrar ÚNICAMENTE sus órdenes asignadas
-            if ($isTecnicoOnly && !$isAdmin) {
-                $query->where('tecnico_id', $user->id);
-            } elseif ($tecnicoId && $tecnicoId !== 'all') {
+            if ($tecnicoId && $tecnicoId !== 'all') {
                 if ($tecnicoId === 'unassigned') {
                     $query->whereNull('tecnico_id');
                 } else {
@@ -249,14 +249,9 @@ class ReparacionController extends Controller
             'todas' => $totalTodas,
         ];
 
-        $tecnicosQuery = User::where('empresa_id', $empresaId);
-        if ($sucursalId && $sucursalId !== 'all') {
-            $tecnicosQuery->where(function ($q) use ($sucursalId) {
-                $q->where('sucursal_id', $sucursalId)
-                  ->orWhereNull('sucursal_id');
-            });
-        }
-        $tecnicos = $tecnicosQuery->orderBy('name')->get(['id', 'name']);
+        $tecnicos = User::where('empresa_id', $empresaId)
+            ->orderBy('name')
+            ->get(['id', 'name']);
 
         $clientesQuery = Cliente::withoutGlobalScope('multitenancy')->where('empresa_id', $empresaId);
         if ($sucursalId && $sucursalId !== 'all') {
@@ -267,15 +262,16 @@ class ReparacionController extends Controller
         }
         $clientes = $clientesQuery->orderBy('nombre')->get(['id', 'nombre', 'telefono', 'email']);
 
-        $marcas = Marca::with([
+        $marcas = Marca::withoutGlobalScope('multitenancy')->with([
             'modelos' => function ($query) {
-                $query->whereDoesntHave('categoria', function ($cq) {
-                    $cq->withoutGlobalScope('multitenancy')
-                        ->where(function ($sub) {
-                            $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
-                                ->orWhereIn('slug', ['display', 'displays']);
-                        });
-                });
+                $query->withoutGlobalScope('multitenancy')
+                    ->whereDoesntHave('categoria', function ($cq) {
+                        $cq->withoutGlobalScope('multitenancy')
+                            ->where(function ($sub) {
+                                $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
+                                    ->orWhereIn('slug', ['display', 'displays']);
+                            });
+                    });
             },
         ])->where('empresa_id', $empresaId)->orderBy('nombre')->get();
         $modelos = Modelo::withoutGlobalScope('multitenancy')
@@ -468,9 +464,12 @@ class ReparacionController extends Controller
             ->orderBy('nombre')
             ->get(['id', 'nombre']);
 
-        $sucursalId = $request->input('sucursal_id') ?? $user->sucursal_id ?? ($sucursales->first()?->id ?? null);
-        if ($sucursalId && is_numeric($sucursalId)) {
-            $sucursalId = (int)$sucursalId;
+        $validSucursalIds = $sucursales->pluck('id')->map(fn($id) => (int)$id)->all();
+        $requestedSucursalId = $request->input('sucursal_id');
+        if ($requestedSucursalId && is_numeric($requestedSucursalId) && in_array((int)$requestedSucursalId, $validSucursalIds, true)) {
+            $sucursalId = (int)$requestedSucursalId;
+        } else {
+            $sucursalId = $user->sucursal_id ? (int)$user->sucursal_id : ($sucursales->first()?->id ?? null);
         }
 
         $clientesQuery = Cliente::withoutGlobalScope('multitenancy')->where('empresa_id', $empresaId);
@@ -482,26 +481,22 @@ class ReparacionController extends Controller
         }
         $clientes = $clientesQuery->orderBy('nombre')->get(['id', 'nombre', 'telefono', 'email']);
 
-        $marcas = Marca::with([
+        $marcas = Marca::withoutGlobalScope('multitenancy')->with([
             'modelos' => function ($query) {
-                $query->whereDoesntHave('categoria', function ($cq) {
-                    $cq->withoutGlobalScope('multitenancy')
-                        ->where(function ($sub) {
-                            $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
-                                ->orWhereIn('slug', ['display', 'displays']);
-                        });
-                });
+                $query->withoutGlobalScope('multitenancy')
+                    ->whereDoesntHave('categoria', function ($cq) {
+                        $cq->withoutGlobalScope('multitenancy')
+                            ->where(function ($sub) {
+                                $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
+                                    ->orWhereIn('slug', ['display', 'displays']);
+                            });
+                    });
             },
         ])->where('empresa_id', $empresaId)->orderBy('nombre')->get();
 
-        $tecnicosQuery = User::where('empresa_id', $empresaId);
-        if ($sucursalId) {
-            $tecnicosQuery->where(function ($q) use ($sucursalId) {
-                $q->where('sucursal_id', $sucursalId)
-                  ->orWhereNull('sucursal_id');
-            });
-        }
-        $tecnicos = $tecnicosQuery->orderBy('name')->get(['id', 'name']);
+        $tecnicos = User::where('empresa_id', $empresaId)
+            ->orderBy('name')
+            ->get(['id', 'name']);
 
         $categorias = \App\Models\Categoria::withoutGlobalScope('multitenancy')
             ->where(function ($q) use ($empresaId) {
@@ -845,7 +840,8 @@ class ReparacionController extends Controller
         $tecnicoId = !empty($validated['tecnico_id']) ? (int) $validated['tecnico_id'] : null;
         $empleado = null;
         if ($tecnicoId) {
-            $empleado = \App\Models\Empleado::where('user_id', $tecnicoId)
+            $empleado = \App\Models\Empleado::withoutGlobalScope('multitenancy')
+                ->where('user_id', $tecnicoId)
                 ->where('empresa_id', $empresaId)
                 ->first();
         }
@@ -1010,15 +1006,11 @@ class ReparacionController extends Controller
         if ($reparacion instanceof OrdenReparacion) {
             $orden = $reparacion;
         } else {
-            $orden = OrdenReparacion::findOrFail($reparacion);
+            $orden = OrdenReparacion::withoutGlobalScope('multitenancy')->findOrFail($reparacion);
         }
 
-        if ($user && $user->empresa_id && $orden->empresa_id && (int) $orden->empresa_id !== (int) $user->empresa_id) {
+        if ($user && !$user->isSuperAdmin() && $user->empresa_id && $orden->empresa_id && (int) $orden->empresa_id !== (int) $user->empresa_id) {
             abort(403, 'No autorizado para acceder a esta orden de reparación.');
-        }
-
-        if ($user && $user->sucursal_id && $orden->sucursal_id && (int) $orden->sucursal_id !== (int) $user->sucursal_id && !$user->isSuperAdmin()) {
-            abort(403, 'No autorizado para acceder a reparaciones de otra sucursal.');
         }
 
         return $orden;
@@ -1047,16 +1039,23 @@ class ReparacionController extends Controller
             ->get(['id', 'sku', 'codigo_barras', 'nombre_variante', 'precio_venta', 'precio_compra', 'stock', 'marca_id', 'modelo_id', 'condicion', 'tipo_producto']);
 
         $tecnicos = User::where('empresa_id', $empresaId)->get(['id', 'name']);
-        $clientes = \App\Models\Cliente::where('empresa_id', $empresaId)->orderBy('nombre')->get(['id', 'nombre', 'telefono', 'email']);
-        $marcas = Marca::with([
+        $clientes = \App\Models\Cliente::withoutGlobalScope('multitenancy')
+            ->where('empresa_id', $empresaId)
+            ->when($reparacion->sucursal_id, function ($q) use ($reparacion) {
+                $q->where(fn($sq) => $sq->where('sucursal_id', $reparacion->sucursal_id)->orWhereNull('sucursal_id'));
+            })
+            ->orderBy('nombre')
+            ->get(['id', 'nombre', 'telefono', 'email']);
+        $marcas = Marca::withoutGlobalScope('multitenancy')->with([
             'modelos' => function ($query) {
-                $query->whereDoesntHave('categoria', function ($cq) {
-                    $cq->withoutGlobalScope('multitenancy')
-                        ->where(function ($sub) {
-                            $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
-                                ->orWhereIn('slug', ['display', 'displays']);
-                        });
-                });
+                $query->withoutGlobalScope('multitenancy')
+                    ->whereDoesntHave('categoria', function ($cq) {
+                        $cq->withoutGlobalScope('multitenancy')
+                            ->where(function ($sub) {
+                                $sub->whereRaw('LOWER(TRIM(nombre)) IN (?, ?)', ['display', 'displays'])
+                                    ->orWhereIn('slug', ['display', 'displays']);
+                            });
+                    });
             },
         ])->where('empresa_id', $empresaId)->orderBy('nombre')->get();
         $categorias = \App\Models\Categoria::withoutGlobalScope('multitenancy')
@@ -1164,6 +1163,23 @@ class ReparacionController extends Controller
         $oldMarca = $reparacion->marca_nombre;
         $oldModelo = $reparacion->modelo_nombre;
         $oldCliente = $reparacion->cliente_nombre;
+
+        if (array_key_exists('tecnico_id', $validated)) {
+            $nuevoTecnicoId = !empty($validated['tecnico_id']) ? (int) $validated['tecnico_id'] : null;
+            $validated['tecnico_id'] = $nuevoTecnicoId;
+            if ($nuevoTecnicoId) {
+                $emp = \App\Models\Empleado::withoutGlobalScope('multitenancy')
+                    ->where('user_id', $nuevoTecnicoId)
+                    ->where('empresa_id', $reparacion->empresa_id)
+                    ->first();
+                $validated['empleado_id'] = $emp?->id;
+                if ((float) $reparacion->comision_tecnico_pct <= 0 && $emp && (float) $emp->porcentaje_comision_reparacion > 0) {
+                    $validated['comision_tecnico_pct'] = (float) $emp->porcentaje_comision_reparacion;
+                }
+            } else {
+                $validated['empleado_id'] = null;
+            }
+        }
 
         $reparacion->update($validated);
 
@@ -1306,7 +1322,8 @@ class ReparacionController extends Controller
             $nuevoTecnicoId = !empty($validated['tecnico_id']) ? (int) $validated['tecnico_id'] : null;
             $updateData['tecnico_id'] = $nuevoTecnicoId;
             if ($nuevoTecnicoId) {
-                $emp = \App\Models\Empleado::where('user_id', $nuevoTecnicoId)
+                $emp = \App\Models\Empleado::withoutGlobalScope('multitenancy')
+                    ->where('user_id', $nuevoTecnicoId)
                     ->where('empresa_id', $reparacion->empresa_id)
                     ->first();
                 $updateData['empleado_id'] = $emp?->id;
@@ -1437,6 +1454,13 @@ class ReparacionController extends Controller
 
         $producto = Producto::find($validated['producto_id']);
 
+        if (!$producto) {
+            return back()->with('notification', [
+                'type' => 'error',
+                'message' => __('El repuesto seleccionado no pertenece al inventario de tu sucursal.'),
+            ]);
+        }
+
         if ($producto->stock < $validated['cantidad']) {
             return back()->with('notification', [
                 'type' => 'error',
@@ -1475,7 +1499,7 @@ class ReparacionController extends Controller
     {
         $reparacion = $this->findAuthorizedOrder($reparacion);
         if ($item->producto_id) {
-            $producto = Producto::find($item->producto_id);
+            $producto = Producto::withoutGlobalScope('multitenancy')->find($item->producto_id);
             if ($producto) {
                 $producto->increment('stock', $item->cantidad);
             }
@@ -2335,7 +2359,6 @@ class ReparacionController extends Controller
 
         $user = auth()->user();
         $empresaId = $user ? $user->empresa_id : null;
-        $sucursalId = $user ? $user->sucursal_id : null;
 
         // 1. Extraer ID directo de cualquier formato (ej: REP-000006, reparaciones/6, o 6)
         $extractedId = null;
@@ -2349,14 +2372,12 @@ class ReparacionController extends Controller
             $extractedId = (int)$matches[1];
         }
 
-        // 2. Consulta por código de reparación (numero_orden), IMEI o ID
-        $queryBuilder = OrdenReparacion::with(['cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
+        // 2. Consulta por código de reparación (numero_orden), IMEI o ID (crossover entre sucursales de la misma empresa)
+        $queryBuilder = OrdenReparacion::withoutGlobalScope('multitenancy')
+            ->with(['sucursal', 'cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
 
         if ($empresaId) {
             $queryBuilder->where('empresa_id', $empresaId);
-        }
-        if ($sucursalId && (!$user || !$user->isSuperAdmin())) {
-            $queryBuilder->where('sucursal_id', $sucursalId);
         }
 
         $reparacion = $queryBuilder->where(function ($q) use ($rawQuery, $extractedId) {
@@ -2370,12 +2391,10 @@ class ReparacionController extends Controller
 
         // 3. Fallback directo por ID si existe $extractedId
         if (!$reparacion && $extractedId) {
-            $qFallback = OrdenReparacion::with(['cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
+            $qFallback = OrdenReparacion::withoutGlobalScope('multitenancy')
+                ->with(['sucursal', 'cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
             if ($empresaId) {
                 $qFallback->where('empresa_id', $empresaId);
-            }
-            if ($sucursalId && (!$user || !$user->isSuperAdmin())) {
-                $qFallback->where('sucursal_id', $sucursalId);
             }
             $reparacion = $qFallback->find($extractedId);
         }
@@ -2384,12 +2403,10 @@ class ReparacionController extends Controller
         if (!$reparacion) {
             $cleanCode = preg_replace('/[^0-9]/', '', $rawQuery);
             if ($cleanCode) {
-                $qClean = OrdenReparacion::with(['cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
+                $qClean = OrdenReparacion::withoutGlobalScope('multitenancy')
+                    ->with(['sucursal', 'cliente', 'marca', 'modelo', 'tecnico', 'items.producto', 'items.servicio']);
                 if ($empresaId) {
                     $qClean->where('empresa_id', $empresaId);
-                }
-                if ($sucursalId && (!$user || !$user->isSuperAdmin())) {
-                    $qClean->where('sucursal_id', $sucursalId);
                 }
                 $reparacion = $qClean->where(function ($w) use ($cleanCode) {
                     $w->where('id', (int)$cleanCode)
@@ -2407,6 +2424,8 @@ class ReparacionController extends Controller
             'orden' => [
                 'id' => $reparacion->id,
                 'numero_orden' => $reparacion->numero_orden,
+                'sucursal_id' => $reparacion->sucursal_id,
+                'sucursal_nombre' => $reparacion->sucursal?->nombre,
                 'cliente_nombre' => $reparacion->cliente ? $reparacion->cliente->nombre : ($reparacion->cliente_nombre ?? 'Cliente General'),
                 'cliente_telefono' => $reparacion->cliente ? $reparacion->cliente->telefono : ($reparacion->cliente_telefono ?? ''),
                 'tipo_dispositivo' => $reparacion->tipo_dispositivo,

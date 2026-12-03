@@ -8,6 +8,7 @@ use App\Models\ComisionPago;
 use App\Models\Empleado;
 use App\Models\OrdenReparacion;
 use App\Models\Sale;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -186,12 +187,57 @@ class CommissionService
 
 
     /**
+     * Filtra consultas de reparaciones por la sucursal de pertenencia del técnico/empleado
+     * para que cada sucursal pague el 100% de las comisiones de sus propios técnicos
+     * sin importar en qué sucursal se atendió la orden.
+     */
+    private function applyRepairEmployeeBranchFilter($query, int $empresaId, ?int $sucursalId): void
+    {
+        if (!$sucursalId) {
+            return;
+        }
+
+        $empleadosSucursal = Empleado::withoutGlobalScope('multitenancy')
+            ->where('empresa_id', $empresaId)
+            ->where('sucursal_id', $sucursalId)
+            ->get(['id', 'user_id']);
+
+        $empIds = $empleadosSucursal->pluck('id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $userIdsFromEmpleados = $empleadosSucursal->pluck('user_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $userIdsDirect = User::where('empresa_id', $empresaId)
+            ->where('sucursal_id', $sucursalId)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $userIds = array_values(array_unique(array_merge($userIdsFromEmpleados, $userIdsDirect)));
+
+        if (empty($empIds) && empty($userIds)) {
+            $query->whereRaw('1 = 0');
+            return;
+        }
+
+        $query->where(function ($q) use ($empIds, $userIds) {
+            if (!empty($empIds)) {
+                $q->whereIn('empleado_id', $empIds);
+            }
+            if (!empty($userIds)) {
+                if (!empty($empIds)) {
+                    $q->orWhereIn('tecnico_id', $userIds);
+                } else {
+                    $q->whereIn('tecnico_id', $userIds);
+                }
+            }
+        });
+    }
+
+    /**
      * Obtener resumen general y listados para el módulo de comisiones (Ventas + Reparaciones de Taller).
      */
-    public function getCommissionsDashboard(array $filters, int $empresaId, ?int $sucursalId = null): array
+    public function getCommissionsDashboard(array $filters, int $empresaId, int|string|null $sucursalId = null): array
     {
         // ── 1. QUERY DE VENTAS ──────────────────────────────────────────────────
-        $salesQuery = Sale::query()
+        $salesQuery = Sale::withoutGlobalScope('multitenancy')
             ->where('empresa_id', $empresaId)
             ->whereNotNull('empleado_id')
             ->where('estado', '!=', 'cancelada');
@@ -243,7 +289,7 @@ class CommissionService
 
         $defaultPctVentasInput = 5.0;
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmpVendedor = Empleado::find($filters['empleado_id']);
+            $targetEmpVendedor = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             if ($targetEmpVendedor && (float) $targetEmpVendedor->porcentaje_comision > 0) {
                 $defaultPctVentasInput = (float) $targetEmpVendedor->porcentaje_comision;
             }
@@ -271,7 +317,7 @@ class CommissionService
             'entregado_no_reparado',
         ];
 
-        $reparacionesQuery = OrdenReparacion::query()
+        $reparacionesQuery = OrdenReparacion::withoutGlobalScope('multitenancy')
             ->where('empresa_id', $empresaId)
             ->where(function ($q) {
                 $q->whereNotNull('empleado_id')
@@ -284,11 +330,11 @@ class CommissionService
             }]);
 
         if (!empty($sucursalId) && $sucursalId !== 'all') {
-            $reparacionesQuery->where('sucursal_id', (int) $sucursalId);
+            $this->applyRepairEmployeeBranchFilter($reparacionesQuery, $empresaId, (int) $sucursalId);
         }
 
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmpleado = Empleado::find($filters['empleado_id']);
+            $targetEmpleado = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             $reparacionesQuery->where(function ($q) use ($filters, $targetEmpleado) {
                 $q->where('empleado_id', (int) $filters['empleado_id']);
                 if ($targetEmpleado?->user_id) {
@@ -342,15 +388,15 @@ class CommissionService
         $cantidadReparaciones = (clone $repStatsClone)->count();
 
         // Conteo semáforo de taller para los estados permitidos de la hoja de corte
-        $tallerBaseScope = OrdenReparacion::query()
+        $tallerBaseScope = OrdenReparacion::withoutGlobalScope('multitenancy')
             ->where('empresa_id', $empresaId);
 
         if (!empty($sucursalId) && $sucursalId !== 'all') {
-            $tallerBaseScope->where('sucursal_id', (int) $sucursalId);
+            $this->applyRepairEmployeeBranchFilter($tallerBaseScope, $empresaId, (int) $sucursalId);
         }
 
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmp = Empleado::find($filters['empleado_id']);
+            $targetEmp = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             $tallerBaseScope->where(function ($q) use ($filters, $targetEmp) {
                 $q->where('empleado_id', (int) $filters['empleado_id']);
                 if ($targetEmp?->user_id) {
@@ -391,7 +437,7 @@ class CommissionService
         // Porcentaje por defecto sugerido para el input
         $defaultPctInput = 10.0;
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmp = Empleado::find($filters['empleado_id']);
+            $targetEmp = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             if ($targetEmp && (float) $targetEmp->porcentaje_comision_reparacion > 0) {
                 $defaultPctInput = (float) $targetEmp->porcentaje_comision_reparacion;
             }
@@ -409,14 +455,15 @@ class CommissionService
             ->withQueryString();
 
         // ── 3. RESUMEN ACUMULADO POR EMPLEADO (VENTAS + REPARACIONES) ────────
-        $empleadosResumenQuery = Empleado::query()
+        $empleadosResumenQuery = Empleado::withoutGlobalScope('multitenancy')
             ->where('empresa_id', $empresaId)
             ->when($sucursalId && $sucursalId !== 'all', fn ($q) => $q->where('sucursal_id', (int) $sucursalId))
             ->with(['sucursal', 'user']);
 
         $empleados = $empleadosResumenQuery->get()->map(function (Empleado $emp) use ($filters) {
             // Ventas POS del empleado
-            $sq = Sale::query()
+            $sq = Sale::withoutGlobalScope('multitenancy')
+                ->where('empresa_id', $emp->empresa_id)
                 ->where('empleado_id', $emp->id)
                 ->where('estado', '!=', 'cancelada');
 
@@ -433,8 +480,9 @@ class CommissionService
             $comisionVentasPendiente = (float) ((clone $sq)->where('comision_estado', 'pendiente')->sum('comision_monto') ?? 0);
             $comisionVentasPagada = (float) ((clone $sq)->where('comision_estado', 'pagada')->sum('comision_monto') ?? 0);
 
-            // Reparaciones del técnico / empleado (solo estados válidos de corte)
-            $rq = OrdenReparacion::query()
+            // Reparaciones del técnico / empleado en cualquier sucursal de la empresa (solo estados válidos de corte)
+            $rq = OrdenReparacion::withoutGlobalScope('multitenancy')
+                ->where('empresa_id', $emp->empresa_id)
                 ->where(function ($q) use ($emp) {
                     $q->where('empleado_id', $emp->id);
                     if ($emp->user_id) {
@@ -484,7 +532,7 @@ class CommissionService
         });
 
         // ── 4. HISTORIAL DE PAGOS / LIQUIDACIONES ─────────────────────────────
-        $pagosQuery = ComisionPago::query()
+        $pagosQuery = ComisionPago::withoutGlobalScope('multitenancy')
             ->where('empresa_id', $empresaId)
             ->when($sucursalId && $sucursalId !== 'all', fn ($q) => $q->where('sucursal_id', (int) $sucursalId))
             ->when(!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all', fn ($q) => $q->where('empleado_id', (int) $filters['empleado_id']))
@@ -560,11 +608,11 @@ class CommissionService
             }]);
 
         if (!empty($sucursalId) && $sucursalId !== 'all') {
-            $query->where('sucursal_id', (int) $sucursalId);
+            $this->applyRepairEmployeeBranchFilter($query, $empresaId, (int) $sucursalId);
         }
 
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmp = Empleado::find($filters['empleado_id']);
+            $targetEmp = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             $query->where(function ($q) use ($filters, $targetEmp) {
                 $q->where('empleado_id', (int) $filters['empleado_id']);
                 if ($targetEmp?->user_id) {
@@ -642,7 +690,8 @@ class CommissionService
      */
     public function getPendingItemsForEmployee(Empleado $empleado): array
     {
-        $sales = Sale::query()
+        $sales = Sale::withoutGlobalScope('multitenancy')
+            ->where('empresa_id', $empleado->empresa_id)
             ->where('empleado_id', $empleado->id)
             ->where('comision_estado', 'pendiente')
             ->where('comision_monto', '>', 0)
@@ -659,7 +708,9 @@ class CommissionService
                 'created_at',
             ]);
 
-        $repairs = OrdenReparacion::query()
+        $repairs = OrdenReparacion::withoutGlobalScope('multitenancy')
+            ->with('sucursal:id,nombre')
+            ->where('empresa_id', $empleado->empresa_id)
             ->where(function ($q) use ($empleado) {
                 $q->where('empleado_id', $empleado->id);
                 if ($empleado->user_id) {
@@ -676,6 +727,7 @@ class CommissionService
             ->orderBy('created_at', 'asc')
             ->get([
                 'id',
+                'sucursal_id',
                 'numero_orden',
                 'cliente_nombre',
                 'tipo_dispositivo',
@@ -722,7 +774,8 @@ class CommissionService
             // 1. Obtener ventas seleccionadas
             $sales = collect();
             if (!empty($saleIds)) {
-                $sales = Sale::query()
+                $sales = Sale::withoutGlobalScope('multitenancy')
+                    ->where('empresa_id', $empleado->empresa_id)
                     ->where('empleado_id', $empleado->id)
                     ->where('comision_estado', 'pendiente')
                     ->where('comision_monto', '>', 0)
@@ -731,10 +784,11 @@ class CommissionService
                     ->get();
             }
 
-            // 2. Obtener reparaciones seleccionadas
+            // 2. Obtener reparaciones seleccionadas (incluyendo órdenes cruzadas de otras sucursales)
             $repairs = collect();
             if (!empty($reparacionIds)) {
-                $repairs = OrdenReparacion::query()
+                $repairs = OrdenReparacion::withoutGlobalScope('multitenancy')
+                    ->where('empresa_id', $empleado->empresa_id)
                     ->where(function ($q) use ($empleado) {
                         $q->where('empleado_id', $empleado->id);
                         if ($empleado->user_id) {
@@ -812,7 +866,7 @@ class CommissionService
 
             // Marcar las ventas asociadas como pagadas y vincular al pago
             if ($sales->isNotEmpty()) {
-                Sale::whereIn('id', $sales->pluck('id'))->update([
+                Sale::withoutGlobalScope('multitenancy')->whereIn('id', $sales->pluck('id'))->update([
                     'comision_estado' => 'pagada',
                     'comision_pago_id' => $comisionPago->id,
                 ]);
@@ -820,7 +874,7 @@ class CommissionService
 
             // Marcar las reparaciones asociadas como pagadas y vincular al pago
             if ($repairs->isNotEmpty()) {
-                OrdenReparacion::whereIn('id', $repairs->pluck('id'))->update([
+                OrdenReparacion::withoutGlobalScope('multitenancy')->whereIn('id', $repairs->pluck('id'))->update([
                     'comision_estado' => 'pagada',
                     'comision_pago_id' => $comisionPago->id,
                     'empleado_id' => $empleado->id,
@@ -829,7 +883,9 @@ class CommissionService
 
             // Si se especificó caja registradora y el método es en efectivo, registrar egreso en caja
             if ($registrarEgresoCaja && $cashRegisterId && in_array(strtolower($metodoPago), ['efectivo', 'dolar', 'cash'])) {
-                $cashRegister = CashRegister::find($cashRegisterId);
+                $cashRegister = CashRegister::withoutGlobalScope('multitenancy')
+                    ->where('empresa_id', $empresaId)
+                    ->find($cashRegisterId);
                 if ($cashRegister && $cashRegister->status === 'open') {
                     $conceptos = [];
                     if ($cantidadVentas > 0) $conceptos[] = "{$cantidadVentas} ventas";
@@ -938,11 +994,11 @@ class CommissionService
             ->where('estado', '!=', 'cancelada');
 
         if (!empty($sucursalId) && $sucursalId !== 'all') {
-            $query->where('sucursal_id', (int) $sucursalId);
+            $this->applyRepairEmployeeBranchFilter($query, $empresaId, (int) $sucursalId);
         }
 
         if (!empty($filters['empleado_id']) && $filters['empleado_id'] !== 'all') {
-            $targetEmp = Empleado::find($filters['empleado_id']);
+            $targetEmp = Empleado::withoutGlobalScope('multitenancy')->find($filters['empleado_id']);
             $query->where('empleado_id', (int) $filters['empleado_id']);
 
             // Actualizar también la tasa por defecto en el perfil del empleado vendedor

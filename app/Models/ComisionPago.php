@@ -57,7 +57,7 @@ class ComisionPago extends Model
 
     public function empleado(): BelongsTo
     {
-        return $this->belongsTo(Empleado::class);
+        return $this->belongsTo(Empleado::class)->withoutGlobalScope('multitenancy');
     }
 
     public function user(): BelongsTo
@@ -77,6 +77,6 @@ class ComisionPago extends Model
 
     public function reparaciones(): HasMany
     {
-        return $this->hasMany(OrdenReparacion::class, 'comision_pago_id');
+        return $this->hasMany(OrdenReparacion::class, 'comision_pago_id')->withoutGlobalScope('multitenancy');
     }
 }
