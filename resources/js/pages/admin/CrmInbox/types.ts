@@ -1,0 +1,156 @@
+export interface CrmAgent {
+    id: number;
+    name: string;
+    email: string;
+    sucursal_id: number | null;
+}
+
+export interface CrmSucursal {
+    id: number;
+    nombre: string;
+    whatsapp_instance: string | null;
+    whatsapp_status: string | null;
+    whatsapp_phone: string | null;
+}
+
+export interface CrmTag {
+    id: number;
+    empresa_id: number;
+    name: string;
+    color: string;
+}
+
+export interface CrmQuickReply {
+    id: number;
+    empresa_id: number;
+    sucursal_id: number | null;
+    shortcut: string;
+    title: string;
+    body: string;
+}
+
+export interface CrmContact {
+    id: number;
+    empresa_id: number;
+    sucursal_id: number | null;
+    phone: string;
+    name: string | null;
+    email: string | null;
+    custom_fields: Record<string, unknown> | null;
+    notes: string | null;
+    external_ref: string | null;
+    last_interaction_at: string | null;
+}
+
+export type ConversationStatus = 'open' | 'pending' | 'resolved';
+
+export interface CrmConversation {
+    id: number;
+    empresa_id: number;
+    sucursal_id: number | null;
+    instance_name: string | null;
+    channel: string;
+    contact_id: number;
+    assigned_user_id: number | null;
+    status: ConversationStatus;
+    unread_count: number;
+    last_message_preview: string | null;
+    last_message_at: string | null;
+    updated_at: string;
+    contact: CrmContact;
+    tags: CrmTag[];
+    assigned_user: { id: number; name: string } | null;
+    sucursal?: { id: number; nombre: string } | null;
+}
+
+export interface CrmMessage {
+    id: number;
+    conversation_id: number;
+    whatsapp_message_id: number | null;
+    external_message_id: string | null;
+    direction: 'inbound' | 'outbound' | 'internal_note';
+    sender_user_id: number | null;
+    message_type: 'text' | 'image' | 'document' | 'audio' | 'note';
+    body: string | null;
+    media_path: string | null;
+    media_url: string | null;
+    media_mime: string | null;
+    media_filename: string | null;
+    status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+    metadata: Record<string, unknown> | null;
+    created_at: string;
+    sender?: { id: number; name: string } | null;
+}
+
+export interface FixSaleClienteContext {
+    id: number;
+    nombre: string;
+    telefono: string | null;
+    email: string | null;
+    direccion: string | null;
+    limite_credito: number;
+    saldo_pendiente: number;
+}
+
+export interface FixSaleOrdenReparacionContext {
+    id: number;
+    numero_orden: string;
+    dispositivo: string;
+    estado_orden: string;
+    estado_label: string;
+    costo_estimado: number;
+    saldo_restante: number;
+    fecha_recepcion: string | null;
+    url: string;
+}
+
+export interface FixSaleContextData {
+    cliente: FixSaleClienteContext | null;
+    ordenes_reparacion: FixSaleOrdenReparacionContext[];
+}
+
+export interface CrmApiKeyRecord {
+    id: number;
+    name: string;
+    key_prefix: string;
+    scopes: string[];
+    is_active: boolean;
+    last_used_at: string | null;
+    created_at: string;
+    sucursal?: { id: number; nombre: string } | null;
+}
+
+export interface CrmWebhookDeliveryRecord {
+    id: number;
+    webhook_id: number;
+    event: string;
+    payload: Record<string, unknown>;
+    response_status: number | null;
+    response_body: string | null;
+    attempt: number;
+    succeeded: boolean;
+    created_at: string;
+}
+
+export interface CrmWebhookRecord {
+    id: number;
+    name: string;
+    url: string;
+    secret_masked?: string;
+    events: string[];
+    is_active: boolean;
+    failure_count: number;
+    deliveries_count?: number;
+    deliveries?: CrmWebhookDeliveryRecord[];
+    sucursal?: { id: number; nombre: string } | null;
+}
+
+export type ConversationTab = 'all' | 'mine' | 'unassigned' | 'resolved';
+
+export interface ConversationCounts {
+    all: number;
+    mine: number;
+    unassigned: number;
+    resolved: number;
+    unread_total: number;
+}

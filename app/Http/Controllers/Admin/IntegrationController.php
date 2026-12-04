@@ -2080,6 +2080,19 @@ class IntegrationController extends Controller
             $sucursal->updateQuietly($upd);
         }
 
+        try {
+            $crmInbox = app(\App\Services\CrmInbox\CrmInboxService::class);
+            if ($event === 'inbound_message') {
+                $crmInbox->handleInboundMessage($data, $sucursal);
+            } elseif ($event === 'queue_update') {
+                $crmInbox->handleQueueUpdate($data);
+            } elseif ($event === 'receipt' || $event === 'receipt_update') {
+                $crmInbox->handleReceiptUpdate($data);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('CRMInbox webhook sync error: ' . $e->getMessage());
+        }
+
         return response()->json(['success' => true]);
     }
 }

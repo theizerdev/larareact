@@ -17,6 +17,7 @@ Características clave:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -26,6 +27,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -70,8 +72,38 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSIONS_DIR = os.path.join(BASE_DIR, "sessions")
+MEDIA_INBOX_DIR = os.path.join(SESSIONS_DIR, "media_inbox")
 os.makedirs(SESSIONS_DIR, exist_ok=True)
+os.makedirs(MEDIA_INBOX_DIR, exist_ok=True)
 QUEUE_DB_PATH = os.path.join(SESSIONS_DIR, "_queue.sqlite3")
+MAX_INLINE_MEDIA_BYTES = 5 * 1024 * 1024  # 5 MB
+MEDIA_TTL_SECONDS = 7 * 24 * 3600  # 7 días
+
+
+def cleanup_old_inbox_media() -> None:
+    """Elimina archivos temporales en media_inbox/ con antigüedad mayor a 7 días."""
+    now = time.time()
+    try:
+        for entry in os.scandir(MEDIA_INBOX_DIR):
+            if entry.is_file():
+                try:
+                    if (now - entry.stat().st_mtime) > MEDIA_TTL_SECONDS:
+                        os.remove(entry.path)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def save_inbox_media(data: bytes, ext: str = "bin") -> str:
+    """Guarda un binario en media_inbox/ y retorna el nombre de archivo generado."""
+    clean_ext = re.sub(r"[^a-zA-Z0-9]", "", ext or "bin")[:10] or "bin"
+    file_id = f"{uuid.uuid4().hex}.{clean_ext}"
+    target_path = os.path.join(MEDIA_INBOX_DIR, file_id)
+    with open(target_path, "wb") as f:
+        f.write(data)
+    cleanup_old_inbox_media()
+    return file_id
 
 
 def detect_laravel_webhook_url() -> str:
@@ -963,6 +995,13 @@ class WhatsAppPythonEngine:
                         {"instance": rt.instance_name, "message_ids": ids, "receipt_type": rtype},
                     )
                 )
+                for mid in ids:
+                    self._schedule_coro(
+                        self._forward_webhook(
+                            "receipt_update",
+                            {"instance": rt.instance_name, "message_id": str(mid), "status": rtype},
+                        )
+                    )
             except Exception:
                 pass
 
@@ -1002,29 +1041,65 @@ class WhatsAppPythonEngine:
                     text_body = str(msg.extendedTextMessage.text).strip()
 
                 is_media = False
+                media_type = "text"
+                mime_type = ""
                 filename = ""
+                is_ptt = False
+
                 if msg.HasField("documentMessage"):
                     is_media = True
-                    filename = msg.documentMessage.fileName or "documento.pdf"
-                    text_body = msg.documentMessage.caption or ""
+                    media_type = "document"
+                    mime_type = str(getattr(msg.documentMessage, "mimetype", "") or "application/pdf")
+                    filename = str(getattr(msg.documentMessage, "fileName", "") or "documento.pdf")
+                    text_body = str(getattr(msg.documentMessage, "caption", "") or "").strip()
                 elif msg.HasField("imageMessage"):
                     is_media = True
-                    filename = "imagen.jpg"
-                    text_body = msg.imageMessage.caption or ""
+                    media_type = "image"
+                    mime_type = str(getattr(msg.imageMessage, "mimetype", "") or "image/jpeg")
+                    ext = "png" if "png" in mime_type else ("webp" if "webp" in mime_type else "jpg")
+                    filename = f"imagen.{ext}"
+                    text_body = str(getattr(msg.imageMessage, "caption", "") or "").strip()
+                elif msg.HasField("audioMessage"):
+                    is_media = True
+                    media_type = "audio"
+                    mime_type = str(getattr(msg.audioMessage, "mimetype", "") or "audio/ogg")
+                    is_ptt = bool(getattr(msg.audioMessage, "PTT", False))
+                    ext = "ogg" if "ogg" in mime_type else ("mp3" if "mpeg" in mime_type or "mp3" in mime_type else "ogg")
+                    filename = f"nota_voz.{ext}" if is_ptt else f"audio.{ext}"
+
+                media_base64 = None
+                media_file_id = None
+                if is_media:
+                    try:
+                        media_bytes = c.download_any(msg)
+                        if media_bytes:
+                            if len(media_bytes) <= MAX_INLINE_MEDIA_BYTES:
+                                media_base64 = base64.b64encode(media_bytes).decode("ascii")
+                            else:
+                                ext = os.path.splitext(filename)[1].lstrip(".") or "bin"
+                                media_file_id = save_inbox_media(media_bytes, ext)
+                    except Exception as dl_exc:
+                        logger.warning(f"[WA {rt.instance_name}] Error descargando multimedia ({media_type}): {dl_exc}")
+
+                inbound_payload: Dict[str, Any] = {
+                    "instance": rt.instance_name,
+                    "from": sender_phone,
+                    "push_name": push_name,
+                    "message_id": msg_id,
+                    "text": text_body,
+                    "is_media": is_media,
+                    "media_type": media_type,
+                    "mime_type": mime_type,
+                    "filename": filename,
+                    "is_ptt": is_ptt,
+                }
+                if media_base64 is not None:
+                    inbound_payload["media_base64"] = media_base64
+                if media_file_id is not None:
+                    inbound_payload["media_file_id"] = media_file_id
 
                 self._schedule_coro(
-                    self._forward_webhook(
-                        "inbound_message",
-                        {
-                            "instance": rt.instance_name,
-                            "from": sender_phone,
-                            "push_name": push_name,
-                            "message_id": msg_id,
-                            "text": text_body,
-                            "is_media": is_media,
-                            "filename": filename,
-                        },
-                    )
+                    self._forward_webhook("inbound_message", inbound_payload)
                 )
             except Exception as exc:
                 logger.warning(f"[WA {rt.instance_name}] Error en on_message: {exc}")
@@ -1769,6 +1844,27 @@ class WhatsAppPythonEngine:
                         caption=caption or None,
                     ),
                 )
+            elif mimetype.startswith("audio/"):
+                try:
+                    resp = await loop.run_in_executor(
+                        None,
+                        lambda: client.send_audio(
+                            to=jid,
+                            file=file_bytes,
+                            ptt=False,
+                        ),
+                    )
+                except Exception:
+                    resp = await loop.run_in_executor(
+                        None,
+                        lambda: client.send_document(
+                            to=jid,
+                            file=file_bytes,
+                            filename=filename,
+                            caption=caption or None,
+                            mimetype=mimetype,
+                        ),
+                    )
             else:
                 resp = await loop.run_in_executor(
                     None,

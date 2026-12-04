@@ -11,11 +11,14 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from engine import (
+    MEDIA_INBOX_DIR,
+    cleanup_old_inbox_media,
     detect_laravel_webhook_url,
     parse_spintax,
     replace_variables,
@@ -28,6 +31,7 @@ async def lifespan(_app: FastAPI):
     loop = asyncio.get_running_loop()
     whatsapp_engine.attach_event_loop(loop)
     whatsapp_engine.webhook_url = detect_laravel_webhook_url()
+    cleanup_old_inbox_media()
     whatsapp_engine.start_queue_worker()
     # Restaurar sesiones persistidas de sucursales en segundo plano sin bloquear el arranque
     loop.create_task(whatsapp_engine.restore_persisted_sessions())
@@ -309,6 +313,27 @@ async def send_media_message(instance_name: str, req: SendMediaRequest):
     return res
 
 
+@app.get("/api/media/inbox/{file_id}")
+def get_inbox_media(file_id: str, x_api_key: Optional[str] = Header(default=None, alias="x-api-key")):
+    expected_key = (os.getenv("WHATSAPP_API_KEY") or "").strip()
+    provided_key = (x_api_key or "").strip()
+    if expected_key:
+        if provided_key != expected_key:
+            raise HTTPException(status_code=401, detail="API key inválida")
+    elif not provided_key:
+        raise HTTPException(status_code=401, detail="API key requerida")
+
+    safe_name = os.path.basename(file_id)
+    if not safe_name or safe_name != file_id:
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido")
+
+    target_path = os.path.join(MEDIA_INBOX_DIR, safe_name)
+    if not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+
+    return FileResponse(target_path, filename=safe_name)
+
+
 # 12. Enviar Archivo Multipart Local
 @app.post("/api/message/send-multimedia/{instance_name}")
 async def send_multimedia_upload(
@@ -321,7 +346,14 @@ async def send_multimedia_upload(
 ):
     content = await file.read()
     filename = file.filename or "archivo.pdf"
-    mimetype = file.content_type or ("image/jpeg" if mediaType == "image" else "application/pdf")
+    if file.content_type:
+        mimetype = file.content_type
+    elif mediaType == "image":
+        mimetype = "image/jpeg"
+    elif mediaType == "audio":
+        mimetype = "audio/ogg"
+    else:
+        mimetype = "application/pdf"
 
     res = await whatsapp_engine.send_document_bytes(
         instance_name=instance_name,

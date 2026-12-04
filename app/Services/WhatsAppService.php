@@ -704,6 +704,8 @@ class WhatsAppService
                     ]);
                 }
 
+                $responseData['local_message_id'] = $localMsg?->id;
+
                 return $responseData;
             }
 

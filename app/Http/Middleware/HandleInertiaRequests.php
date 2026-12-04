@@ -173,6 +173,26 @@ class HandleInertiaRequests extends Middleware
                     && $sucursal->whatsapp_status !== 'connected';
             })(),
 
+            'crm_inbox_unread_count' => fn () => (function () use ($user) {
+                if (! $user) {
+                    return 0;
+                }
+
+                try {
+                    $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+                    if (! \Illuminate\Support\Facades\Schema::connection($conn)->hasTable('crm_conversations')) {
+                        return 0;
+                    }
+
+                    return (int) \App\Models\CrmInbox\CrmConversation::query()
+                        ->where('empresa_id', $user->empresa_id ?: 1)
+                        ->where('status', '!=', \App\Models\CrmInbox\CrmConversation::STATUS_RESOLVED)
+                        ->sum('unread_count');
+                } catch (\Throwable) {
+                    return 0;
+                }
+            })(),
+
             'subscription' => $empresa ? (function () use ($empresa) {
                 $sub = $empresa->getLatestSubscriptionRecord();
                 return [

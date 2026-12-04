@@ -1,0 +1,607 @@
+<?php
+
+namespace Tests\Feature\Admin;
+
+use App\Models\Cliente;
+use App\Models\CrmInbox\CrmApiKey;
+use App\Models\CrmInbox\CrmContact;
+use App\Models\CrmInbox\CrmConversation;
+use App\Models\CrmInbox\CrmMessage;
+use App\Models\CrmInbox\CrmWebhook;
+use App\Models\CrmInbox\CrmWebhookDelivery;
+use App\Models\Empresa;
+use App\Models\OrdenReparacion;
+use App\Models\Pais;
+use App\Models\Sucursal;
+use App\Models\User;
+use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
+use App\Services\CrmInbox\CrmInboxService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class CrmInboxTest extends TestCase
+{
+    private Empresa $empresa;
+
+    private Sucursal $sucursal;
+
+    private User $adminUser;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['activitylog.enabled' => false]);
+        config(['database.connections.landlord' => config('database.connections.sqlite')]);
+        config(['queue.default' => 'sync']);
+
+        $this->createBaseSchema();
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_04_000001_create_crm_inbox_tables.php',
+            '--force' => true,
+        ]);
+
+        $this->seedFixtures();
+    }
+
+    private function createBaseSchema(): void
+    {
+        Schema::create('pais', function (Blueprint $table) {
+            $table->id();
+            $table->string('nombre');
+            $table->string('codigo_iso2', 4)->nullable();
+            $table->string('codigo_telefonico', 10)->default('+58');
+            $table->string('simbolo_moneda', 10)->default('$');
+            $table->string('moneda_principal', 10)->default('USD');
+            $table->decimal('impuesto_predeterminado', 5, 2)->default(16.00);
+            $table->string('zona_horaria')->default('America/Caracas');
+            $table->boolean('activo')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('empresas', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('pais_id')->nullable();
+            $table->unsignedBigInteger('pais_telefono_id')->nullable();
+            $table->string('razon_social');
+            $table->string('nombre_comercial')->nullable();
+            $table->string('documento')->nullable();
+            $table->string('zona_horaria')->nullable();
+            $table->string('whatsapp_api_key')->nullable();
+            $table->string('whatsapp_api_url')->nullable();
+            $table->string('whatsapp_proxy_url')->nullable();
+            $table->decimal('whatsapp_balance_usd', 10, 4)->default(5.0000);
+            $table->integer('whatsapp_messages_used_cycle')->default(0);
+            $table->integer('whatsapp_rollover_messages')->default(0);
+            $table->timestamp('whatsapp_cycle_reset_at')->nullable();
+            $table->string('subscription_status')->default('active');
+            $table->timestamp('trial_ends_at')->nullable();
+            $table->timestamp('subscription_expires_at')->nullable();
+            $table->integer('max_sucursales')->default(5);
+            $table->boolean('status')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('sucursales', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('pais_telefono_id')->nullable();
+            $table->string('nombre');
+            $table->string('telefono')->nullable();
+            $table->string('direccion')->nullable();
+            $table->boolean('status')->default(true);
+            $table->string('whatsapp_instance')->nullable();
+            $table->string('whatsapp_phone')->nullable();
+            $table->string('whatsapp_status')->default('connected');
+            $table->boolean('whatsapp_active')->default(true);
+            $table->integer('whatsapp_rate_limit')->default(200);
+            $table->integer('whatsapp_hourly_limit')->default(25);
+            $table->boolean('whatsapp_warmup_mode')->default(true);
+            $table->boolean('whatsapp_working_hours_enabled')->default(false);
+            $table->string('whatsapp_working_hours_start')->default('08:00');
+            $table->string('whatsapp_working_hours_end')->default('20:00');
+            $table->boolean('whatsapp_simulate_typing')->default(false);
+            $table->decimal('whatsapp_typing_min_sec', 4, 1)->default(2.0);
+            $table->decimal('whatsapp_typing_max_sec', 4, 1)->default(6.0);
+            $table->integer('whatsapp_delay_min_sec')->default(8);
+            $table->integer('whatsapp_delay_max_sec')->default(20);
+            $table->integer('whatsapp_batch_size')->default(10);
+            $table->integer('whatsapp_batch_pause_sec')->default(60);
+            $table->boolean('whatsapp_verify_number')->default(false);
+            $table->boolean('whatsapp_queue_paused')->default(false);
+            $table->string('whatsapp_proxy_url')->nullable();
+            $table->timestamp('whatsapp_last_connected')->nullable();
+            $table->timestamp('whatsapp_connected_at')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('username')->nullable();
+            $table->string('email')->unique();
+            $table->string('password');
+            $table->string('telefono')->nullable();
+            $table->unsignedBigInteger('pais_telefono_id')->nullable();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('status')->default('activo');
+            $table->timestamps();
+        });
+
+        Schema::create('roles', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->timestamps();
+        });
+
+        Schema::create('model_has_roles', function (Blueprint $table) {
+            $table->unsignedBigInteger('role_id');
+            $table->string('model_type');
+            $table->unsignedBigInteger('model_id');
+            $table->unsignedBigInteger('empresa_id')->nullable();
+        });
+
+        Schema::create('whatsapp_messages', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('instance_name')->nullable();
+            $table->string('message_id')->nullable();
+            $table->unsignedBigInteger('template_id')->nullable();
+            $table->string('recipient_phone');
+            $table->string('recipient_name')->nullable();
+            $table->text('message_content')->nullable();
+            $table->json('variables')->nullable();
+            $table->string('status')->default('queued');
+            $table->timestamp('sent_at')->nullable();
+            $table->timestamp('scheduled_at')->nullable();
+            $table->timestamp('delivered_at')->nullable();
+            $table->timestamp('read_at')->nullable();
+            $table->text('error_message')->nullable();
+            $table->string('direction')->default('outbound');
+            $table->unsignedBigInteger('created_by')->nullable();
+            $table->decimal('cost', 10, 4)->default(0);
+            $table->json('metadata')->nullable();
+            $table->integer('retry_count')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('whatsapp_pricing_settings', function (Blueprint $table) {
+            $table->id();
+            $table->decimal('costo_por_mensaje_usd', 8, 4)->default(0.0050);
+            $table->integer('mensajes_gratis_defecto')->default(500);
+            $table->integer('max_mensajes_acumulados_defecto')->default(1000);
+            $table->integer('min_compra_mensajes')->default(100);
+            $table->json('paquetes_recarga')->nullable();
+            $table->boolean('cobro_activo')->default(false);
+            $table->timestamps();
+        });
+
+        Schema::create('whatsapp_wallet_transactions', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id');
+            $table->unsignedBigInteger('whatsapp_message_id')->nullable();
+            $table->string('tipo');
+            $table->decimal('monto_usd', 10, 4)->default(0);
+            $table->string('descripcion')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('clientes', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('nombre');
+            $table->string('telefono')->nullable();
+            $table->string('email')->nullable();
+            $table->string('direccion')->nullable();
+            $table->decimal('limite_credito', 12, 2)->default(0);
+            $table->decimal('saldo_pendiente', 12, 2)->default(0);
+            $table->boolean('estado')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('ordenes_reparacion', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('numero_orden');
+            $table->unsignedBigInteger('cliente_id')->nullable();
+            $table->string('cliente_nombre')->nullable();
+            $table->string('cliente_telefono')->nullable();
+            $table->string('tipo_dispositivo')->default('Smartphone');
+            $table->string('marca_nombre')->nullable();
+            $table->string('modelo_nombre')->nullable();
+            $table->text('descripcion_falla')->nullable();
+            $table->string('estado_orden')->default('recibido');
+            $table->decimal('costo_estimado', 12, 2)->default(0);
+            $table->decimal('saldo_restante', 12, 2)->default(0);
+            $table->dateTime('fecha_recepcion')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    private function seedFixtures(): void
+    {
+        $pais = Pais::create([
+            'nombre' => 'Venezuela',
+            'codigo_iso2' => 'VE',
+            'codigo_telefonico' => '+58',
+            'simbolo_moneda' => '$',
+            'moneda_principal' => 'USD',
+        ]);
+
+        $this->empresa = Empresa::create([
+            'pais_id' => $pais->id,
+            'pais_telefono_id' => $pais->id,
+            'razon_social' => 'FixSale Test CA',
+            'nombre_comercial' => 'FixSale Demo',
+            'whatsapp_api_key' => 'test_wa_key',
+            'status' => true,
+        ]);
+
+        $this->sucursal = Sucursal::create([
+            'empresa_id' => $this->empresa->id,
+            'pais_telefono_id' => $pais->id,
+            'nombre' => 'Sede Principal',
+            'whatsapp_instance' => 'sucursal_demo_1',
+            'whatsapp_status' => 'connected',
+            'whatsapp_active' => true,
+            'status' => true,
+        ]);
+
+        $this->adminUser = User::create([
+            'name' => 'Agente Demo',
+            'email' => 'agente@fixsale.test',
+            'password' => bcrypt('secret'),
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+        ]);
+    }
+
+    public function test_inbound_message_creates_contact_conversation_message_and_saves_media(): void
+    {
+        Storage::fake('public');
+
+        $pngOnePixelBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+        $resp = $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121112233',
+                'push_name' => 'Carlos Méndez',
+                'message_id' => 'WA_MSG_001',
+                'text' => 'Hola, envío foto del equipo',
+                'is_media' => true,
+                'media_type' => 'image',
+                'mime_type' => 'image/png',
+                'filename' => 'pantalla.png',
+                'media_base64' => $pngOnePixelBase64,
+            ],
+        ]);
+
+        $resp->assertOk()->assertJson(['success' => true]);
+
+        $contact = CrmContact::where('empresa_id', $this->empresa->id)->where('phone', '584121112233')->first();
+        $this->assertNotNull($contact);
+        $this->assertSame('Carlos Méndez', $contact->name);
+
+        $conversation = CrmConversation::where('contact_id', $contact->id)->first();
+        $this->assertNotNull($conversation);
+        $this->assertSame('open', $conversation->status);
+        $this->assertSame(1, $conversation->unread_count);
+
+        $message = CrmMessage::where('conversation_id', $conversation->id)->first();
+        $this->assertNotNull($message);
+        $this->assertSame('inbound', $message->direction);
+        $this->assertSame('image', $message->message_type);
+        $this->assertNotNull($message->media_path);
+        Storage::disk('public')->assertExists($message->media_path);
+
+        // Idempotencia ante reenvío del mismo message_id
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121112233',
+                'message_id' => 'WA_MSG_001',
+                'text' => 'Hola, envío foto del equipo',
+            ],
+        ])->assertOk();
+
+        $this->assertSame(1, CrmMessage::where('conversation_id', $conversation->id)->count());
+    }
+
+    public function test_receipt_update_updates_status_without_downgrading_read(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584140001122',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+        $msg = CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'external_message_id' => 'EXT_999',
+            'direction' => 'outbound',
+            'message_type' => 'text',
+            'body' => 'Tu equipo está listo',
+            'status' => 'sent',
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'receipt_update',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'message_id' => 'EXT_999',
+                'status' => 'delivered',
+            ],
+        ])->assertOk();
+        $this->assertSame('delivered', $msg->fresh()->status);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'receipt_update',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'message_id' => 'EXT_999',
+                'status' => 'read',
+            ],
+        ])->assertOk();
+        $this->assertSame('read', $msg->fresh()->status);
+
+        // No debe degradar 'read' a 'delivered'
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'receipt_update',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'message_id' => 'EXT_999',
+                'status' => 'delivered',
+            ],
+        ])->assertOk();
+        $this->assertSame('read', $msg->fresh()->status);
+    }
+
+    public function test_internal_notes_never_invoke_channel_adapter(): void
+    {
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->expects($this->never())->method('sendText');
+        $mockAdapter->expects($this->never())->method('sendMedia');
+
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584145556677',
+            'name' => 'Ana Ruiz',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+            'unread_count' => 2,
+        ]);
+
+        $service = app(CrmInboxService::class);
+        $note = $service->sendMessage($conversation, 'Nota para técnico: revisar batería', $this->adminUser->id, [
+            'is_internal_note' => true,
+        ]);
+
+        $this->assertSame('internal_note', $note->direction);
+        $this->assertSame('note', $note->message_type);
+        $this->assertSame(0, $conversation->fresh()->unread_count);
+    }
+
+    public function test_public_rest_api_validates_api_key_scopes_and_endpoints(): void
+    {
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturn([
+            'success' => true,
+            'external_message_id' => 'OUT_ABC_1',
+            'whatsapp_message_id' => 10,
+            'status' => 'sent',
+            'instance_name' => 'sucursal_demo_1',
+            'error' => null,
+        ]);
+        $mockAdapter->method('getHealth')->willReturn([
+            'channel' => 'whatsapp',
+            'connected' => true,
+            'connection_state' => 'CONNECTED',
+        ]);
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        // Sin API key -> 401
+        $this->getJson('/api/v1/crm-inbox/health')->assertStatus(401);
+
+        // API key inválida -> 401
+        $this->getJson('/api/v1/crm-inbox/health', ['X-API-Key' => 'crmi_invalida'])
+            ->assertStatus(401);
+
+        // API key revocada -> 401
+        $revoked = CrmApiKey::generatePlainKey();
+        CrmApiKey::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'name' => 'Revocada',
+            'key_prefix' => $revoked['prefix'],
+            'key_hash' => $revoked['hash'],
+            'scopes' => ['conversations:read'],
+            'is_active' => false,
+        ]);
+        $this->getJson('/api/v1/crm-inbox/health', ['X-API-Key' => $revoked['plain']])
+            ->assertStatus(401);
+
+        // API key limitada solo a conversations:read -> 403 en messages/send
+        $readOnly = CrmApiKey::generatePlainKey();
+        CrmApiKey::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'name' => 'Solo Lectura',
+            'key_prefix' => $readOnly['prefix'],
+            'key_hash' => $readOnly['hash'],
+            'scopes' => ['conversations:read'],
+            'is_active' => true,
+        ]);
+        $this->postJson('/api/v1/crm-inbox/messages/send', [
+            'phone' => '584129998877',
+            'message' => 'Test',
+        ], ['X-API-Key' => $readOnly['plain']])->assertStatus(403);
+
+        // API key completa usando Authorization: Bearer
+        $full = CrmApiKey::generatePlainKey();
+        CrmApiKey::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'name' => 'WispHub Full',
+            'key_prefix' => $full['prefix'],
+            'key_hash' => $full['hash'],
+            'scopes' => CrmApiKey::AVAILABLE_SCOPES,
+            'is_active' => true,
+        ]);
+        $authHeaders = ['Authorization' => 'Bearer ' . $full['plain']];
+
+        $this->getJson('/api/v1/crm-inbox/health', $authHeaders)
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('whatsapp.connected', true);
+
+        $sendResp = $this->postJson('/api/v1/crm-inbox/messages/send', [
+            'phone' => '584129998877',
+            'name' => 'Cliente WispHub',
+            'message' => 'Tu factura está disponible',
+        ], $authHeaders);
+
+        $sendResp->assertStatus(201)->assertJsonPath('ok', true);
+        $convId = $sendResp->json('conversation.id');
+
+        $this->getJson('/api/v1/crm-inbox/conversations', $authHeaders)
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->getJson("/api/v1/crm-inbox/conversations/{$convId}/messages", $authHeaders)
+            ->assertOk()
+            ->assertJsonCount(1, 'messages.data');
+
+        $this->patchJson("/api/v1/crm-inbox/conversations/{$convId}", [
+            'status' => 'pending',
+            'tags' => ['WispHub', 'Cobranza'],
+        ], $authHeaders)
+            ->assertOk()
+            ->assertJsonPath('conversation.status', 'pending');
+
+        $this->postJson('/api/v1/crm-inbox/contacts/upsert', [
+            'phone' => '584129998877',
+            'external_ref' => 'WISP-4501',
+            'custom_fields' => ['plan' => 'Fibra 200MB'],
+        ], $authHeaders)
+            ->assertOk()
+            ->assertJsonPath('contact.external_ref', 'WISP-4501');
+    }
+
+    public function test_outbound_webhook_signs_payload_with_hmac_sha256_and_logs_delivery(): void
+    {
+        Http::fake([
+            'https://externo.test/*' => Http::response(['received' => true], 200),
+        ]);
+
+        $secret = 'whsec_test_secret_123456';
+        $webhook = CrmWebhook::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'name' => 'Sistema Externo',
+            'url' => 'https://externo.test/hooks/crm-inbox',
+            'secret' => $secret,
+            'events' => ['message.received'],
+            'is_active' => true,
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584247778899',
+                'push_name' => 'Luis',
+                'message_id' => 'WA_HMAC_1',
+                'text' => 'Necesito soporte',
+            ],
+        ])->assertOk();
+
+        Http::assertSent(function (HttpRequest $request) use ($secret) {
+            $event = $request->header('X-CRMInbox-Event')[0] ?? '';
+            $timestamp = $request->header('X-CRMInbox-Timestamp')[0] ?? '';
+            $signature = $request->header('X-CRMInbox-Signature')[0] ?? '';
+            $expected = 'sha256=' . hash_hmac('sha256', $timestamp . '.' . $request->body(), $secret);
+
+            return $request->url() === 'https://externo.test/hooks/crm-inbox'
+                && $event === 'message.received'
+                && hash_equals($expected, $signature);
+        });
+
+        $delivery = CrmWebhookDelivery::where('webhook_id', $webhook->id)->first();
+        $this->assertNotNull($delivery);
+        $this->assertTrue($delivery->succeeded);
+        $this->assertSame(200, $delivery->response_status);
+        $this->assertSame('message.received', $delivery->event);
+    }
+
+    public function test_contact_enrichment_links_fixsale_cliente_and_ordenes_reparacion(): void
+    {
+        $cliente = Cliente::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'nombre' => 'María Gómez',
+            'telefono' => '04123334455',
+            'email' => 'maria@test.com',
+            'saldo_pendiente' => 25.50,
+            'estado' => true,
+        ]);
+
+        OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-2026-0042',
+            'cliente_id' => $cliente->id,
+            'cliente_nombre' => 'María Gómez',
+            'cliente_telefono' => '04123334455',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Samsung',
+            'modelo_nombre' => 'Galaxy S23',
+            'estado_orden' => 'en_reparacion',
+            'costo_estimado' => 120.00,
+            'saldo_restante' => 60.00,
+            'fecha_recepcion' => now(),
+        ]);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584123334455',
+            'name' => 'María',
+        ]);
+
+        $context = app(CrmInboxService::class)->enrichContactContext($contact);
+
+        $this->assertNotNull($context['cliente']);
+        $this->assertSame('María Gómez', $context['cliente']['nombre']);
+        $this->assertCount(1, $context['ordenes_reparacion']);
+        $this->assertSame('ORD-2026-0042', $context['ordenes_reparacion'][0]['numero_orden']);
+    }
+}

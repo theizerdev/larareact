@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Services\CrmInbox\Adapters\NeonizeChannelAdapter;
+use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +25,8 @@ class AppServiceProvider extends ServiceProvider
             \App\Console\Commands\ConsolidateTenantsToCentralCommand::class,
             \App\Console\Commands\PruneExpiredTenantsCommand::class,
         ]);
+
+        $this->app->bind(ChannelAdapterInterface::class, NeonizeChannelAdapter::class);
     }
 
     /**
@@ -74,6 +78,24 @@ class AppServiceProvider extends ServiceProvider
         });
 
         \Illuminate\Support\Facades\Gate::define('whatsapp.operate', function ($user) use ($isTenantAdmin) {
+            return $isTenantAdmin($user)
+                || $user->hasAnyPermission(['whatsapp.manage', 'integrations.edit']);
+        });
+
+        \Illuminate\Support\Facades\Gate::define('crm_inbox.access', function ($user) use ($isTenantAdmin) {
+            return $isTenantAdmin($user)
+                || $user->hasAnyPermission([
+                    'whatsapp.view',
+                    'whatsapp.manage',
+                    'integrations.view',
+                    'integrations.edit',
+                    'clientes.view',
+                    'reparaciones.view',
+                    'ventas.view',
+                ]);
+        });
+
+        \Illuminate\Support\Facades\Gate::define('crm_inbox.manage', function ($user) use ($isTenantAdmin) {
             return $isTenantAdmin($user)
                 || $user->hasAnyPermission(['whatsapp.manage', 'integrations.edit']);
         });

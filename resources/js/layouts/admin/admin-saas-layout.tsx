@@ -94,7 +94,7 @@ const mainNavItems: NavItem[] = [
 
 // We removed settingsNavItems as they are now defined inline in the CollapsibleNavItem component.
 
-function NavItem({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
+function NavItem({ item, collapsed, badgeCount }: { item: NavItem; collapsed: boolean; badgeCount?: number }) {
     const { url } = usePage();
     const active = url.startsWith(item.href as string);
     const { __ } = useTranslate();
@@ -103,21 +103,28 @@ function NavItem({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
         <Link
             href={item.href}
             className={cn(
-                'group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all',
+                'group flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all',
                 active
                     ? 'bg-primary/10 text-primary font-semibold'
                     : 'text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
             )}
         >
-            {item.icon && <item.icon className="size-5 shrink-0" />}
-            <span
-                className={cn(
-                    'whitespace-nowrap transition-opacity duration-300',
-                    collapsed && 'opacity-0',
-                )}
-            >
-                {__(item.title)}
+            <span className="flex items-center gap-3 min-w-0">
+                {item.icon && <item.icon className="size-5 shrink-0" />}
+                <span
+                    className={cn(
+                        'whitespace-nowrap transition-opacity duration-300 truncate',
+                        collapsed && 'opacity-0',
+                    )}
+                >
+                    {__(item.title)}
+                </span>
             </span>
+            {!collapsed && typeof badgeCount === 'number' && badgeCount > 0 && (
+                <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-emerald-500 px-1.5 py-0.5 text-[11px] font-semibold text-white shrink-0">
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                </span>
+            )}
         </Link>
     );
 
@@ -504,6 +511,24 @@ export default function AdminSaasLayout({
                                         />
                                     );
                                 })()}
+                                {(isAdmin ||
+                                    hasPermission('whatsapp.view') ||
+                                    hasPermission('whatsapp.manage') ||
+                                    hasPermission('integrations.view') ||
+                                    hasPermission('integrations.edit') ||
+                                    hasPermission('clientes.view') ||
+                                    hasPermission('reparaciones.view') ||
+                                    hasPermission('ventas.view')) && (
+                                    <NavItem
+                                        item={{
+                                            title: 'CRM Inbox',
+                                            href: '/admin/crm-inbox',
+                                            icon: MessageSquare,
+                                        }}
+                                        collapsed={collapsed}
+                                        badgeCount={Number((page.props as any)?.crm_inbox_unread_count ?? 0)}
+                                    />
+                                )}
                                 {/* Punto de Venta Group */}
                                 {(() => {
                                     const posItems = [
