@@ -41,6 +41,14 @@ class RuleBasedBotEngine implements BotEngineInterface
             }
         }
 
+        // 0b. Respuesta a encuesta de satisfacción post-entrega (CSAT 1..5 ⭐)
+        if (is_string($conversation->bot_state) && str_starts_with($conversation->bot_state, 'awaiting_csat:')) {
+            $csatResult = $this->buildCsatDecision($conversation, $setting, $rawText);
+            if ($csatResult !== null) {
+                return $csatResult;
+            }
+        }
+
         // 1. Detectar solicitud explícita de reparación incluso fuera de horario
         $explicitOrderCode = $this->extractOrderCode($rawText);
         $isMenuRepairOption = $this->matchesMenuAction($normalized, $menuOptions, 'repair_status');
@@ -643,6 +651,87 @@ class RuleBasedBotEngine implements BotEngineInterface
         );
     }
 
+    /**
+     * Evalúa una respuesta de calificación CSAT (1 a 5 estrellas) tras entrega de reparación.
+     */
+    private function buildCsatDecision(
+        CrmConversation $conversation,
+        CrmBotSetting $setting,
+        string $rawText,
+    ): ?array {
+        $ordenId = (int) substr((string) $conversation->bot_state, strlen('awaiting_csat:'));
+        if ($ordenId <= 0) {
+            return null;
+        }
+
+        $rating = null;
+        $comment = null;
+
+        if (preg_match('/^\s*([1-5])(?:\s*\/\s*5)?(?:\s*(?:estrellas?|⭐|★|puntos?))?(?:[\s,.:;\-]+(.*))?$/iu', $rawText, $m)) {
+            $rating = (int) $m[1];
+            $rest = trim((string) ($m[2] ?? ''));
+            $comment = $rest !== '' ? mb_substr($rest, 0, 1000) : null;
+        } else {
+            $starCount = substr_count($rawText, '⭐') + substr_count($rawText, '★');
+            if ($starCount >= 1 && $starCount <= 5) {
+                $rating = $starCount;
+                $cleaned = trim(str_replace(['⭐', '★'], '', $rawText));
+                $comment = $cleaned !== '' ? mb_substr($cleaned, 0, 1000) : null;
+            }
+        }
+
+        if ($rating === null) {
+            return null;
+        }
+
+        $starsVisual = str_repeat('⭐', $rating);
+        $orden = OrdenReparacion::withoutGlobalScopes()->find($ordenId);
+        $ordenRef = $orden ? "#{$orden->numero_orden}" : "#{$ordenId}";
+
+        if ($rating >= 4) {
+            $reply = $this->interpolate(
+                "¡Muchas gracias {{nombre}} por calificarnos con *{$rating}/5* {$starsVisual}! 🙌\nTu opinión nos motiva a seguir mejorando en *{{empresa}}*. ¡Estamos a tu orden cuando nos necesites!",
+                $conversation,
+                $setting
+            );
+
+            return $this->makeDecision(
+                reply: $reply,
+                source: 'csat_survey',
+                action: 'csat_positive',
+                nextState: null,
+                assignTagName: 'CSAT Positivo',
+                internalNote: "⭐ Encuesta de satisfacción Orden {$ordenRef}: {$rating}/5" . ($comment ? " · Comentario: \"{$comment}\"" : ''),
+                csatAction: [
+                    'orden_id' => $ordenId,
+                    'rating' => $rating,
+                    'comment' => $comment,
+                ],
+            );
+        }
+
+        $reply = $this->interpolate(
+            "Gracias por tu sinceridad {{nombre}} ({$rating}/5 {$starsVisual}). Lamentamos que tu experiencia no haya sido perfecta.\nYa notifiqué a un encargado de *{{empresa}}* para revisar tu caso personalmente y atenderte en breve.",
+            $conversation,
+            $setting
+        );
+
+        return $this->makeDecision(
+            reply: $reply,
+            source: 'csat_survey',
+            action: 'csat_low',
+            nextState: null,
+            pauseBot: true,
+            assignTagName: 'CSAT Bajo',
+            internalNote: "⚠️ Calificación baja en Orden {$ordenRef}: {$rating}/5." . ($comment ? " Comentario: \"{$comment}\"" : '') . ' El bot quedó pausado para seguimiento humano.',
+            csatAction: [
+                'orden_id' => $ordenId,
+                'rating' => $rating,
+                'comment' => $comment,
+            ],
+        );
+    }
+
     private function startLeadCaptureDecision(
         string $source,
         ?int $ruleId = null,
@@ -879,6 +968,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         bool $markWelcomeSent = false,
         array $contactCustomFieldsMerge = [],
         ?array $budgetAction = null,
+        ?array $csatAction = null,
     ): array {
         return [
             'reply' => $reply,
@@ -894,6 +984,7 @@ class RuleBasedBotEngine implements BotEngineInterface
             'mark_welcome_sent' => $markWelcomeSent,
             'contact_custom_fields_merge' => $contactCustomFieldsMerge,
             'budget_action' => $budgetAction,
+            'csat_action' => $csatAction,
         ];
     }
 }

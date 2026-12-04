@@ -28,6 +28,15 @@ class CrmBotSetting extends CrmInboxModel
         'max_bot_replies_per_hour',
         'reply_cooldown_seconds',
         'menu_options',
+        'budget_reminder_enabled',
+        'budget_reminder_hours',
+        'budget_reminder_message',
+        'pickup_reminder_enabled',
+        'pickup_reminder_days',
+        'pickup_reminder_message',
+        'csat_enabled',
+        'csat_delay_hours',
+        'csat_message',
     ];
 
     protected function casts(): array
@@ -42,6 +51,12 @@ class CrmBotSetting extends CrmInboxModel
             'max_bot_replies_per_hour' => 'integer',
             'reply_cooldown_seconds' => 'integer',
             'menu_options' => 'array',
+            'budget_reminder_enabled' => 'boolean',
+            'budget_reminder_hours' => 'integer',
+            'pickup_reminder_enabled' => 'boolean',
+            'pickup_reminder_days' => 'integer',
+            'csat_enabled' => 'boolean',
+            'csat_delay_hours' => 'integer',
         ];
     }
 
@@ -99,6 +114,15 @@ class CrmBotSetting extends CrmInboxModel
                 ['key' => '4', 'label' => 'Hablar con un asesor', 'action_type' => 'handoff_human', 'response_text' => ''],
                 ['key' => '5', 'label' => 'Solicitar cotización de reparación', 'action_type' => 'lead_capture', 'response_text' => ''],
             ],
+            'budget_reminder_enabled' => false,
+            'budget_reminder_hours' => 24,
+            'budget_reminder_message' => "Hola *{{nombre}}* 👋 Te recordamos que tenemos listo el presupuesto de tu *{{equipo}}* (Orden *#{{orden}}*) por *{{monto}}*.\n\nResponde *APROBAR* para iniciar la reparación o *RECHAZAR* si prefieres retirarlo.\nSeguimiento: {{tracking_url}}",
+            'pickup_reminder_enabled' => false,
+            'pickup_reminder_days' => 3,
+            'pickup_reminder_message' => "¡Hola *{{nombre}}*! 🎉 Tu *{{equipo}}* (Orden *#{{orden}}*) sigue *listo para retirar* en *{{sucursal}}*.\n\nTe esperamos en nuestro horario habitual. ¡Gracias por confiar en *{{empresa}}*!",
+            'csat_enabled' => false,
+            'csat_delay_hours' => 24,
+            'csat_message' => "Hola *{{nombre}}* 🙌 Gracias por reparar tu *{{equipo}}* (Orden *#{{orden}}*) en *{{empresa}}*.\n\n¿Cómo calificarías nuestro servicio del *1 al 5*? (donde *5* es excelente ⭐).\nResponde con un número del *1 al 5* y, si deseas, un breve comentario.",
         ];
     }
 }

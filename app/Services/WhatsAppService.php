@@ -865,11 +865,11 @@ class WhatsAppService
         return $this->sendMedia($to, $filePath, $caption, $variables, $sync, $instance);
     }
 
-    public function sendLocalMedia(string $to, string $filePath, string $mediaType = 'image', string $caption = '', array $variables = [], ?string $instance = null): ?array
+    public function sendLocalMedia(string $to, string $filePath, string $mediaType = 'image', string $caption = '', array $variables = [], ?string $instance = null, array $extraOptions = []): ?array
     {
         $instanceName = $instance ?? $this->instanceName;
         $formattedPhone = self::formatPhoneNumber($to, $this->countryCode);
-        $fileName = basename($filePath);
+        $fileName = ! empty($extraOptions['filename']) ? (string) $extraOptions['filename'] : basename($filePath);
 
         if (! file_exists($filePath)) {
             Log::error("WhatsApp Send Local Media: Archivo no encontrado en {$filePath}");
@@ -903,6 +903,8 @@ class WhatsAppService
                     'mediaType' => $mediaType,
                     'caption' => $caption,
                     'simulateTyping' => true,
+                    'isPtt' => ! empty($extraOptions['is_ptt']) ? 'true' : 'false',
+                    'durationSeconds' => (string) max(0, (int) ($extraOptions['audio_duration'] ?? 0)),
                 ]);
 
             if (! $response->successful()) {

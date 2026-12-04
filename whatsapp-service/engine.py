@@ -57,12 +57,14 @@ from neonize.events import (
     TemporaryBanEv,
 )
 from neonize.proto.waCompanionReg.WACompanionReg_pb2 import DeviceProps
+from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import AudioMessage, Message
 from neonize.utils import build_jid
 from neonize.utils.enum import (
     ChatPresence,
     ChatPresenceMedia,
     ClientName,
     ClientType,
+    MediaType,
     Presence,
     ReceiptType,
 )
@@ -1794,6 +1796,8 @@ class WhatsAppPythonEngine:
         country_code: str = "+58",
         mimetype: str = "application/pdf",
         simulate_typing: bool = True,
+        is_ptt: bool = False,
+        duration_seconds: int = 0,
     ) -> Dict[str, Any]:
         rt = self._get_or_create_runtime(instance_name)
         formatted = format_phone_number(to, country_code)
@@ -1845,16 +1849,28 @@ class WhatsAppPythonEngine:
                     ),
                 )
             elif mimetype.startswith("audio/"):
-                try:
-                    resp = await loop.run_in_executor(
-                        None,
-                        lambda: client.send_audio(
-                            to=jid,
-                            file=file_bytes,
-                            ptt=False,
-                        ),
+                def _send_audio_direct():
+                    upload = client.upload(file_bytes, MediaType.MediaAudio)
+                    effective_mime = "audio/ogg; codecs=opus" if ("ogg" in mimetype or (is_ptt and "webm" in mimetype)) else mimetype
+                    audio_msg = Message(
+                        audioMessage=AudioMessage(
+                            URL=upload.url,
+                            seconds=max(1, int(duration_seconds or 1)),
+                            directPath=upload.DirectPath,
+                            fileEncSHA256=upload.FileEncSHA256,
+                            fileLength=upload.FileLength,
+                            fileSHA256=upload.FileSHA256,
+                            mediaKey=upload.MediaKey,
+                            mimetype=effective_mime,
+                            PTT=bool(is_ptt),
+                        )
                     )
-                except Exception:
+                    return client.send_message(jid, audio_msg)
+
+                try:
+                    resp = await loop.run_in_executor(None, _send_audio_direct)
+                except Exception as audio_exc:
+                    logger.warning(f"[WA {rt.instance_name}] Fallback documento para audio: {audio_exc}")
                     resp = await loop.run_in_executor(
                         None,
                         lambda: client.send_document(

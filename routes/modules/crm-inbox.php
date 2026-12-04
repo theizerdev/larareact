@@ -11,6 +11,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::patch('/api/conversations/{conversation}', [CrmInboxController::class, 'updateConversation'])->name('conversations.update');
         Route::get('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'messages'])->name('conversations.messages');
         Route::post('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'sendMessage'])->name('conversations.send');
+        Route::post('/api/conversations/{conversation}/send-document', [CrmInboxController::class, 'sendDocument'])->name('conversations.send-document');
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');
@@ -44,5 +45,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::put('/rules/{rule}', [CrmInboxController::class, 'updateBotRule'])->name('rules.update');
         Route::delete('/rules/{rule}', [CrmInboxController::class, 'destroyBotRule'])->name('rules.destroy');
         Route::post('/simulate', [CrmInboxController::class, 'simulateBot'])->name('simulate');
+        Route::get('/csat-summary', [CrmInboxController::class, 'getCsatSummary'])->name('csat-summary');
+        Route::post('/followups/run', [CrmInboxController::class, 'runFollowupsNow'])->name('followups.run');
     });
 });

@@ -5,8 +5,10 @@ import {
     Copy,
     CornerDownLeft,
     ExternalLink,
+    FileText,
     Loader2,
     Plus,
+    ReceiptText,
     Save,
     Send,
     ShoppingBag,
@@ -41,6 +43,7 @@ interface ContactContextPanelProps {
     contact: CrmContact | null;
     fixSaleContext: FixSaleContextData | null;
     loadingContext: boolean;
+    currencySymbol?: string;
     tags: CrmTag[];
     quickReplies: CrmQuickReply[];
     onSaveContact: (payload: {
@@ -51,6 +54,7 @@ interface ContactContextPanelProps {
     }) => Promise<void>;
     onPromoteToClient: () => Promise<void>;
     onInsertDraft: (text: string) => void;
+    onSendDocument?: (type: 'repair_order' | 'sale', recordId: number) => Promise<void>;
     onCreateTag: (name: string, color: string) => Promise<void>;
     onDeleteTag?: (id: number) => Promise<void>;
     onCreateQuickReply: (shortcut: string, title: string, body: string) => Promise<void>;
@@ -74,11 +78,13 @@ export default function ContactContextPanel({
     contact,
     fixSaleContext,
     loadingContext,
+    currencySymbol = '$',
     tags,
     quickReplies,
     onSaveContact,
     onPromoteToClient,
     onInsertDraft,
+    onSendDocument,
     onCreateTag,
     onDeleteTag,
     onCreateQuickReply,
@@ -91,6 +97,7 @@ export default function ContactContextPanel({
     const [externalRef, setExternalRef] = useState(contact?.external_ref ?? '');
     const [saving, setSaving] = useState(false);
     const [promoting, setPromoting] = useState(false);
+    const [sendingDocKey, setSendingDocKey] = useState<string | null>(null);
     const [copiedPhone, setCopiedPhone] = useState(false);
 
     const [newTagName, setNewTagName] = useState('');
@@ -175,6 +182,69 @@ export default function ContactContextPanel({
         const draft = `Hola ${contact.name || ''}, aquí tienes el seguimiento actualizado de tu orden #${orden.numero_orden} (${orden.dispositivo || 'Equipo'} · Estado: ${orden.estado_label}): ${orden.tracking_url}`;
 
         onInsertDraft(draft.replace(/\s+/g, ' ').trim());
+    };
+
+    const handleTriggerPdf = async (type: 'repair_order' | 'sale', recordId: number) => {
+        if (!onSendDocument || sendingDocKey !== null) {
+            return;
+        }
+
+        const key = `${type}-${recordId}`;
+        setSendingDocKey(key);
+
+        try {
+            await onSendDocument(type, recordId);
+        } finally {
+            setSendingDocKey(null);
+        }
+    };
+
+    const pendingRepairOrders = (fixSaleContext?.ordenes_reparacion ?? []).filter(
+        (o) => o.saldo_restante > 0,
+    );
+    const pendingCreditSales = (fixSaleContext?.ventas_recientes ?? []).filter(
+        (s) => s.es_credito && s.saldo_credito > 0,
+    );
+    const itemizedPendingTotal =
+        pendingRepairOrders.reduce((acc, o) => acc + o.saldo_restante, 0) +
+        pendingCreditSales.reduce((acc, s) => acc + s.saldo_credito, 0);
+    const effectivePendingTotal = Math.max(
+        itemizedPendingTotal,
+        fixSaleContext?.cliente?.saldo_pendiente ?? 0,
+    );
+
+    const handleInsertAccountStatement = () => {
+        const clienteLabel = fixSaleContext?.cliente?.nombre || contact.name || 'cliente';
+        const lines: string[] = [
+            `Hola *${clienteLabel}* 👋 Te compartimos tu *estado de cuenta actualizado*:`,
+            '',
+        ];
+
+        pendingRepairOrders.forEach((o) => {
+            lines.push(
+                `• 🔧 Orden *#${o.numero_orden}* (${o.dispositivo || 'Reparación'}): *${currencySymbol}${o.saldo_restante.toFixed(2)}*`,
+            );
+        });
+
+        pendingCreditSales.forEach((s) => {
+            lines.push(
+                `• 🧾 Ticket *${s.codigo_ticket}*${s.fecha ? ` (${s.fecha})` : ''}: *${currencySymbol}${s.saldo_credito.toFixed(2)}*`,
+            );
+        });
+
+        if (pendingRepairOrders.length === 0 && pendingCreditSales.length === 0) {
+            lines.push(
+                `• Saldo pendiente registrado en cuenta: *${currencySymbol}${effectivePendingTotal.toFixed(2)}*`,
+            );
+        }
+
+        lines.push('');
+        lines.push(`💰 *Total pendiente:* *${currencySymbol}${effectivePendingTotal.toFixed(2)}*`);
+        lines.push(
+            'Si ya realizaste tu pago o necesitas los datos para abonarlo, respóndenos por este chat.',
+        );
+
+        onInsertDraft(lines.join('\n'));
     };
 
     const handleAddTag = async (e: React.FormEvent) => {
@@ -352,7 +422,8 @@ export default function ContactContextPanel({
                                                     Saldo pendiente
                                                 </p>
                                                 <p className="font-semibold text-foreground tabular-nums">
-                                                    ${fixSaleContext.cliente.saldo_pendiente.toFixed(2)}
+                                                    {currencySymbol}
+                                                    {effectivePendingTotal.toFixed(2)}
                                                 </p>
                                             </div>
                                             <div className="rounded-lg bg-background/80 px-2.5 py-1.5">
@@ -360,10 +431,24 @@ export default function ContactContextPanel({
                                                     Límite crédito
                                                 </p>
                                                 <p className="font-semibold text-foreground tabular-nums">
-                                                    ${fixSaleContext.cliente.limite_credito.toFixed(2)}
+                                                    {currencySymbol}
+                                                    {fixSaleContext.cliente.limite_credito.toFixed(2)}
                                                 </p>
                                             </div>
                                         </div>
+                                        {effectivePendingTotal > 0 && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="mt-1 h-8 w-full gap-1.5 border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                                                onClick={handleInsertAccountStatement}
+                                            >
+                                                <ReceiptText className="size-3.5" />
+                                                Enviar estado de cuenta ({currencySymbol}
+                                                {effectivePendingTotal.toFixed(2)})
+                                            </Button>
+                                        )}
                                     </div>
                                 ) : (
                                     <div className="space-y-2.5 rounded-xl border border-dashed p-3.5">
@@ -387,6 +472,19 @@ export default function ContactContextPanel({
                                                 ? 'Registrando...'
                                                 : 'Registrar como Cliente FixSale'}
                                         </Button>
+                                        {effectivePendingTotal > 0 && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-8 w-full gap-1.5 border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                                                onClick={handleInsertAccountStatement}
+                                            >
+                                                <ReceiptText className="size-3.5" />
+                                                Enviar estado de cuenta ({currencySymbol}
+                                                {effectivePendingTotal.toFixed(2)})
+                                            </Button>
+                                        )}
                                     </div>
                                 )}
 
@@ -472,7 +570,8 @@ export default function ContactContextPanel({
                                                             <ExternalLink className="size-3" />
                                                         </Link>
                                                         <span className="text-xs font-semibold tabular-nums">
-                                                            ${orden.costo_estimado.toFixed(2)}
+                                                            {currencySymbol}
+                                                            {orden.costo_estimado.toFixed(2)}
                                                         </span>
                                                     </div>
 
@@ -482,30 +581,56 @@ export default function ContactContextPanel({
 
                                                     {orden.saldo_restante > 0 && (
                                                         <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                                                            Saldo pendiente: $
+                                                            Saldo pendiente: {currencySymbol}
                                                             {orden.saldo_restante.toFixed(2)}
                                                         </p>
                                                     )}
 
-                                                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                                                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                                                         <Badge
                                                             variant="secondary"
                                                             className="text-[10px]"
                                                         >
                                                             {orden.estado_label}
                                                         </Badge>
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            variant="ghost"
-                                                            className="h-7 gap-1 px-2 text-[11px] text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
-                                                            onClick={() =>
-                                                                handleSendTracking(orden)
-                                                            }
-                                                        >
-                                                            <Send className="size-3" />
-                                                            Enviar tracking
-                                                        </Button>
+                                                        <div className="flex items-center gap-1">
+                                                            {onSendDocument && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    className="h-7 gap-1 px-2 text-[11px]"
+                                                                    disabled={sendingDocKey !== null}
+                                                                    onClick={() =>
+                                                                        handleTriggerPdf(
+                                                                            'repair_order',
+                                                                            orden.id,
+                                                                        )
+                                                                    }
+                                                                    title="Generar y enviar el comprobante PDF de esta orden al chat"
+                                                                >
+                                                                    {sendingDocKey ===
+                                                                    `repair_order-${orden.id}` ? (
+                                                                        <Loader2 className="size-3 animate-spin" />
+                                                                    ) : (
+                                                                        <FileText className="size-3" />
+                                                                    )}
+                                                                    PDF
+                                                                </Button>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                className="h-7 gap-1 px-2 text-[11px] text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+                                                                onClick={() =>
+                                                                    handleSendTracking(orden)
+                                                                }
+                                                            >
+                                                                <Send className="size-3" />
+                                                                Tracking
+                                                            </Button>
+                                                        </div>
                                                     </div>
                                                 </div>
                                             ))}
@@ -534,29 +659,59 @@ export default function ContactContextPanel({
                                             {fixSaleContext?.ventas_recientes.map((sale) => (
                                                 <div
                                                     key={sale.id}
-                                                    className="flex items-center justify-between gap-2 rounded-xl border bg-background px-3 py-2.5 text-xs"
+                                                    className="space-y-2 rounded-xl border bg-background px-3 py-2.5 text-xs"
                                                 >
-                                                    <div className="min-w-0 space-y-0.5">
-                                                        <p className="truncate font-semibold">
-                                                            {sale.codigo_ticket}
-                                                        </p>
-                                                        <p className="text-[11px] text-muted-foreground">
-                                                            {sale.fecha || ''} ·{' '}
-                                                            {sale.metodo_pago || 'POS'}
-                                                        </p>
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="min-w-0 space-y-0.5">
+                                                            <p className="truncate font-semibold">
+                                                                {sale.codigo_ticket}
+                                                            </p>
+                                                            <p className="text-[11px] text-muted-foreground">
+                                                                {sale.fecha || ''} ·{' '}
+                                                                {sale.metodo_pago || 'POS'}
+                                                            </p>
+                                                        </div>
+                                                        <div className="shrink-0 text-right">
+                                                            <p className="font-semibold tabular-nums">
+                                                                {currencySymbol}
+                                                                {sale.total.toFixed(2)}
+                                                            </p>
+                                                            {sale.es_credito &&
+                                                                sale.saldo_credito > 0 && (
+                                                                    <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                                                                        Debe {currencySymbol}
+                                                                        {sale.saldo_credito.toFixed(
+                                                                            2,
+                                                                        )}
+                                                                    </p>
+                                                                )}
+                                                        </div>
                                                     </div>
-                                                    <div className="shrink-0 text-right">
-                                                        <p className="font-semibold tabular-nums">
-                                                            ${sale.total.toFixed(2)}
-                                                        </p>
-                                                        {sale.es_credito &&
-                                                            sale.saldo_credito > 0 && (
-                                                                <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                                                                    Debe $
-                                                                    {sale.saldo_credito.toFixed(2)}
-                                                                </p>
-                                                            )}
-                                                    </div>
+                                                    {onSendDocument && (
+                                                        <div className="flex justify-end border-t border-border/50 pt-1.5">
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                className="h-7 gap-1 px-2.5 text-[11px]"
+                                                                disabled={sendingDocKey !== null}
+                                                                onClick={() =>
+                                                                    handleTriggerPdf(
+                                                                        'sale',
+                                                                        sale.id,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {sendingDocKey ===
+                                                                `sale-${sale.id}` ? (
+                                                                    <Loader2 className="size-3 animate-spin" />
+                                                                ) : (
+                                                                    <FileText className="size-3" />
+                                                                )}
+                                                                Enviar recibo PDF
+                                                            </Button>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             ))}
                                         </div>

@@ -14,9 +14,13 @@ use App\Models\CrmInbox\CrmQuickReply;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
 use App\Models\Empresa;
+use App\Models\OrdenReparacion;
+use App\Models\Sale;
 use App\Models\Sucursal;
 use App\Models\User;
 use App\Models\WhatsAppTemplate;
+use App\Services\CrmInbox\CrmDocumentPdfService;
+use App\Services\CrmInbox\CrmFollowupService;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -75,8 +79,9 @@ class CrmInboxController extends Controller
             $whatsappTemplates = [];
         }
 
-        $empresa = Empresa::find($empresaId);
+        $empresa = Empresa::with('pais')->find($empresaId);
         $empresaNombre = $empresa?->nombre_comercial ?: ($empresa?->razon_social ?: config('app.name', 'FixSale'));
+        $currencySymbol = $empresa?->pais?->simbolo_moneda ?: '$';
 
         $botEnabled = false;
         try {
@@ -95,6 +100,7 @@ class CrmInboxController extends Controller
             'quickReplies' => $quickReplies,
             'whatsappTemplates' => $whatsappTemplates,
             'empresaNombre' => $empresaNombre,
+            'currencySymbol' => $currencySymbol,
             'empresaId' => $empresaId,
             'botEnabled' => $botEnabled,
             'canManageIntegrations' => Gate::allows('crm_inbox.manage'),
@@ -214,7 +220,9 @@ class CrmInboxController extends Controller
         $validated = $request->validate([
             'body' => ['nullable', 'string', 'max:4096'],
             'is_internal_note' => ['nullable', 'boolean'],
-            'file' => ['nullable', 'file', 'max:16384', 'mimes:jpg,jpeg,png,webp,gif,pdf,ogg,mp3,wav,m4a,doc,docx,xls,xlsx'],
+            'is_ptt' => ['nullable', 'boolean'],
+            'audio_duration' => ['nullable', 'integer', 'min:0', 'max:600'],
+            'file' => ['nullable', 'file', 'max:16384', 'mimes:jpg,jpeg,png,webp,gif,pdf,ogg,mp3,wav,m4a,webm,doc,docx,xls,xlsx'],
         ]);
 
         $body = trim((string) ($validated['body'] ?? ''));
@@ -230,7 +238,72 @@ class CrmInboxController extends Controller
             $request->user()?->id,
             [
                 'is_internal_note' => (bool) ($validated['is_internal_note'] ?? false),
+                'is_ptt' => (bool) ($validated['is_ptt'] ?? false),
+                'audio_duration' => (int) ($validated['audio_duration'] ?? 0),
                 'uploaded_file' => $file,
+            ]
+        );
+
+        return response()->json([
+            'ok' => true,
+            'message' => $message,
+            'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
+        ], 201);
+    }
+
+    public function sendDocument(
+        Request $request,
+        CrmConversation $conversation,
+        CrmDocumentPdfService $pdfService,
+    ): JsonResponse {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        $validated = $request->validate([
+            'type' => ['required', 'in:repair_order,sale'],
+            'record_id' => ['required', 'integer', 'min:1'],
+            'caption' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $type = (string) $validated['type'];
+        $recordId = (int) $validated['record_id'];
+
+        if ($type === 'repair_order') {
+            $orden = OrdenReparacion::withoutGlobalScopes()
+                ->where('empresa_id', $conversation->empresa_id)
+                ->find($recordId);
+
+            if (! $orden) {
+                return response()->json(['message' => 'Orden de reparación no encontrada.'], 404);
+            }
+
+            $generated = $pdfService->generateRepairOrderPdf($orden);
+        } else {
+            $sale = Sale::withoutGlobalScopes()
+                ->where('empresa_id', $conversation->empresa_id)
+                ->find($recordId);
+
+            if (! $sale) {
+                return response()->json(['message' => 'Venta POS no encontrada.'], 404);
+            }
+
+            $generated = $pdfService->generateSaleReceiptPdf($sale);
+        }
+
+        $caption = ! empty($validated['caption']) ? trim((string) $validated['caption']) : $generated['caption'];
+
+        $message = $this->crmInbox->sendMessage(
+            $conversation,
+            $caption,
+            $request->user()?->id,
+            [
+                'stored_media_path' => $generated['path'],
+                'media_filename' => $generated['filename'],
+                'media_mime' => 'application/pdf',
+                'media_type' => 'document',
+                'document_source' => [
+                    'type' => $type,
+                    'record_id' => $recordId,
+                ],
             ]
         );
 
@@ -676,6 +749,15 @@ class CrmInboxController extends Controller
             'menu_options.*.label' => ['required', 'string', 'max:120'],
             'menu_options.*.action_type' => ['required', 'string', 'in:' . implode(',', CrmBotRule::ACTION_TYPES)],
             'menu_options.*.response_text' => ['nullable', 'string', 'max:2000'],
+            'budget_reminder_enabled' => ['nullable', 'boolean'],
+            'budget_reminder_hours' => ['nullable', 'integer', 'min:1', 'max:720'],
+            'budget_reminder_message' => ['nullable', 'string', 'max:2000'],
+            'pickup_reminder_enabled' => ['nullable', 'boolean'],
+            'pickup_reminder_days' => ['nullable', 'integer', 'min:1', 'max:90'],
+            'pickup_reminder_message' => ['nullable', 'string', 'max:2000'],
+            'csat_enabled' => ['nullable', 'boolean'],
+            'csat_delay_hours' => ['nullable', 'integer', 'min:1', 'max:336'],
+            'csat_message' => ['nullable', 'string', 'max:2000'],
         ]);
 
         $sucursalId = $validated['sucursal_id'] ?? null;
@@ -780,6 +862,24 @@ class CrmInboxController extends Controller
         );
 
         return response()->json($result);
+    }
+
+    public function getCsatSummary(Request $request, CrmFollowupService $followupService): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+
+        return response()->json($followupService->getCsatSummary($empresaId));
+    }
+
+    public function runFollowupsNow(Request $request, CrmFollowupService $followupService): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+        $stats = $followupService->runForEmpresa($empresaId);
+
+        return response()->json([
+            'ok' => true,
+            'stats' => $stats,
+        ]);
     }
 
     private function resolveEmpresaId(Request $request): int

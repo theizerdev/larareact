@@ -59,6 +59,7 @@ interface CrmInboxIndexProps {
     quickReplies: CrmQuickReply[];
     whatsappTemplates?: FixSaleWhatsAppTemplate[];
     empresaNombre?: string;
+    currencySymbol?: string;
     empresaId: number;
     botEnabled?: boolean;
     canManageIntegrations: boolean;
@@ -75,6 +76,7 @@ export default function CrmInboxIndex({
     quickReplies: initialQuickReplies,
     whatsappTemplates = [],
     empresaNombre = 'FixSale',
+    currencySymbol = '$',
     empresaId,
     botEnabled: initialBotEnabled = false,
     canManageIntegrations,
@@ -484,10 +486,14 @@ export default function CrmInboxIndex({
         body,
         isInternalNote,
         file,
+        isPtt = false,
+        audioDuration = 0,
     }: {
         body: string;
         isInternalNote: boolean;
         file: File | null;
+        isPtt?: boolean;
+        audioDuration?: number;
     }): Promise<boolean> => {
         if (!selectedConversation) {
             return false;
@@ -503,6 +509,11 @@ export default function CrmInboxIndex({
             }
 
             form.append('is_internal_note', isInternalNote ? '1' : '0');
+
+            if (isPtt) {
+                form.append('is_ptt', '1');
+                form.append('audio_duration', String(Math.max(1, Math.round(audioDuration))));
+            }
 
             if (file) {
                 form.append('file', file);
@@ -543,6 +554,49 @@ export default function CrmInboxIndex({
         } finally {
             setSending(false);
         }
+    };
+
+    const handleSendDocument = async (type: 'repair_order' | 'sale', recordId: number) => {
+        if (!selectedConversation) {
+            return;
+        }
+
+        const res = await fetch(
+            `/admin/crm-inbox/api/conversations/${selectedConversation.id}/send-document`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({
+                    type,
+                    record_id: recordId,
+                }),
+            },
+        );
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo enviar el comprobante PDF');
+
+            return;
+        }
+
+        if (json.message) {
+            setMessages((prev) =>
+                prev.some((m) => m.id === json.message.id) ? prev : [...prev, json.message],
+            );
+            lastMessageIdRef.current = Math.max(lastMessageIdRef.current, json.message.id);
+        }
+
+        if (json.conversation) {
+            setSelectedConversation(json.conversation);
+        }
+
+        fetchConversations(true);
+        toast.success('Comprobante PDF enviado al chat');
     };
 
     const handleUpdateConversation = async (payload: {
@@ -940,11 +994,13 @@ export default function CrmInboxIndex({
                                 contact={selectedConversation?.contact ?? null}
                                 fixSaleContext={fixSaleContext}
                                 loadingContext={loadingContext}
+                                currencySymbol={currencySymbol}
                                 tags={tags}
                                 quickReplies={quickReplies}
                                 onSaveContact={handleSaveContact}
                                 onPromoteToClient={handlePromoteToClient}
                                 onInsertDraft={(text) => setComposerDraft(text)}
+                                onSendDocument={handleSendDocument}
                                 onCreateTag={handleCreateTag}
                                 onDeleteTag={handleDeleteTag}
                                 onCreateQuickReply={handleCreateQuickReply}

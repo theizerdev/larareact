@@ -49,7 +49,7 @@ class NeonizeChannelAdapter implements ChannelAdapterInterface
         if (str_starts_with($filePathOrUrl, 'http://') || str_starts_with($filePathOrUrl, 'https://')) {
             $res = $wa->sendMedia($phone, $filePathOrUrl, $caption, $options['variables'] ?? [], $sync, $instance);
         } else {
-            $res = $wa->sendLocalMedia($phone, $filePathOrUrl, $mediaType, $caption, $options['variables'] ?? [], $instance);
+            $res = $wa->sendLocalMedia($phone, $filePathOrUrl, $mediaType, $caption, $options['variables'] ?? [], $instance, $options);
         }
 
         return $this->normalizeResponse($res, $wa->getInstanceName(), $sync);

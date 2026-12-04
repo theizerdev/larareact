@@ -343,15 +343,27 @@ async def send_multimedia_upload(
     mediaType: str = Form("document"),
     caption: Optional[str] = Form(""),
     simulateTyping: Optional[bool] = Form(True),
+    isPtt: Optional[bool] = Form(False),
+    durationSeconds: Optional[int] = Form(0),
 ):
     content = await file.read()
     filename = file.filename or "archivo.pdf"
-    if file.content_type:
+    if file.content_type and file.content_type != "application/octet-stream":
         mimetype = file.content_type
     elif mediaType == "image":
         mimetype = "image/jpeg"
     elif mediaType == "audio":
-        mimetype = "audio/ogg"
+        lower_name = filename.lower()
+        if lower_name.endswith(".m4a") or lower_name.endswith(".mp4"):
+            mimetype = "audio/mp4"
+        elif lower_name.endswith(".mp3"):
+            mimetype = "audio/mpeg"
+        elif lower_name.endswith(".wav"):
+            mimetype = "audio/wav"
+        elif lower_name.endswith(".webm"):
+            mimetype = "audio/webm"
+        else:
+            mimetype = "audio/ogg"
     else:
         mimetype = "application/pdf"
 
@@ -363,6 +375,8 @@ async def send_multimedia_upload(
         caption=caption,
         mimetype=mimetype,
         simulate_typing=bool(simulateTyping),
+        is_ptt=bool(isPtt),
+        duration_seconds=int(durationSeconds or 0),
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Error al enviar archivo"))

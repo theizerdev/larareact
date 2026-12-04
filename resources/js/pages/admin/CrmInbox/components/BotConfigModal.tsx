@@ -2,6 +2,7 @@ import {
     ArrowDown,
     ArrowUp,
     Bot,
+    CalendarClock,
     Clock,
     Copy,
     FlaskConical,
@@ -17,6 +18,7 @@ import {
     Send,
     Shield,
     Sparkles,
+    Star,
     Trash2,
     X,
 } from 'lucide-react';
@@ -50,6 +52,7 @@ import type {
     CrmBotRuleRecord,
     CrmBotSettingRecord,
     CrmBotSimulationResult,
+    CrmCsatSummary,
     CrmSucursal,
     CrmTag,
 } from '../types';
@@ -64,7 +67,7 @@ interface BotConfigModalProps {
     onBotStatusChanged: (enabled: boolean) => void;
 }
 
-type SectionKey = 'general' | 'menu' | 'hours' | 'handoff' | 'rules' | 'simulator';
+type SectionKey = 'general' | 'menu' | 'hours' | 'handoff' | 'followups' | 'rules' | 'simulator';
 
 const ACTION_META: Record<BotActionType, { label: string; hint: string }> = {
     reply: { label: 'Responder texto fijo', hint: 'Envía exactamente el texto que escribas abajo.' },
@@ -269,6 +272,8 @@ export default function BotConfigModal({
     const [simState, setSimState] = useState<string | null>(null);
     const [simMessages, setSimMessages] = useState<SimMessage[]>([]);
     const [simLoading, setSimLoading] = useState(false);
+    const [csatSummary, setCsatSummary] = useState<CrmCsatSummary | null>(null);
+    const [runningFollowups, setRunningFollowups] = useState(false);
     const simEndRef = useRef<HTMLDivElement | null>(null);
     const welcomeRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -292,9 +297,14 @@ export default function BotConfigModal({
 
         const run = async () => {
             try {
-                const res = await fetch('/admin/crm-inbox/api/bot/config', {
-                    headers: { Accept: 'application/json' },
-                });
+                const [res, csatRes] = await Promise.all([
+                    fetch('/admin/crm-inbox/api/bot/config', {
+                        headers: { Accept: 'application/json' },
+                    }),
+                    fetch('/admin/crm-inbox/api/bot/csat-summary', {
+                        headers: { Accept: 'application/json' },
+                    }),
+                ]);
 
                 if (cancelled) {
                     return;
@@ -312,6 +322,14 @@ export default function BotConfigModal({
                     setRules(json.rules ?? []);
                 } else {
                     toast.error('No se pudo cargar la configuración del Bot');
+                }
+
+                if (csatRes.ok && !cancelled) {
+                    const csatJson = await csatRes.json();
+
+                    if (!cancelled) {
+                        setCsatSummary(csatJson);
+                    }
                 }
             } finally {
                 if (!cancelled) {
@@ -685,17 +703,63 @@ setSimInput('');
         return Array.from(new Set([...base, ...ruleKws, 'APROBAR']));
     }, [menuOptions, rules]);
 
+    const handleRunFollowupsNow = async () => {
+        if (runningFollowups) {
+            return;
+        }
+
+        setRunningFollowups(true);
+
+        try {
+            const res = await fetch('/admin/crm-inbox/api/bot/followups/run', {
+                method: 'POST',
+                headers: jsonHeaders,
+            });
+            const json = await res.json();
+
+            if (res.ok && json.stats) {
+                const s = json.stats;
+                toast.success(
+                    `Seguimientos ejecutados: ${s.budget_reminders} presupuestos, ${s.pickup_reminders} retiros, ${s.csat_surveys} encuestas CSAT.`,
+                );
+
+                const csatRes = await fetch('/admin/crm-inbox/api/bot/csat-summary', {
+                    headers: { Accept: 'application/json' },
+                });
+
+                if (csatRes.ok) {
+                    setCsatSummary(await csatRes.json());
+                }
+            } else {
+                toast.error(json.message || 'No se pudieron ejecutar los seguimientos');
+            }
+        } finally {
+            setRunningFollowups(false);
+        }
+    };
+
     // ── Navegación ─────────────────────────────────────────
     const navItems: { key: SectionKey; label: string; icon: React.ElementType; badge?: string }[] = [
         { key: 'general', label: 'General y bienvenida', icon: Bot },
         { key: 'menu', label: 'Menú de opciones', icon: ListTree, badge: String(menuOptions.length) },
         { key: 'hours', label: 'Horario de atención', icon: Clock },
         { key: 'handoff', label: 'Asesor y anti-spam', icon: Shield },
+        {
+            key: 'followups',
+            label: 'Seguimientos y CSAT',
+            icon: CalendarClock,
+            badge: csatSummary && csatSummary.total_responses > 0 ? `${csatSummary.average_rating}★` : undefined,
+        },
         { key: 'rules', label: 'Reglas automáticas', icon: Sparkles, badge: String(rules.length) },
         { key: 'simulator', label: 'Simulador en vivo', icon: FlaskConical },
     ];
 
-    const isSettingsSection = section === 'general' || section === 'menu' || section === 'hours' || section === 'handoff';
+    const isSettingsSection =
+        section === 'general' ||
+        section === 'menu' ||
+        section === 'hours' ||
+        section === 'handoff' ||
+        section === 'followups';
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -1131,6 +1195,332 @@ setSimInput('');
                                             className="text-sm"
                                             disabled={!setting.fallback_enabled}
                                         />
+                                    </SectionCard>
+                                </div>
+                            )}
+
+                            {/* SEGUIMIENTOS Y CSAT */}
+                            {section === 'followups' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4">
+                                        <div className="space-y-0.5">
+                                            <h3 className="text-sm font-semibold">
+                                                Automatizaciones por tiempo y post-venta
+                                            </h3>
+                                            <p className="text-xs text-muted-foreground">
+                                                Se ejecutan automáticamente cada hora desde el programador de tareas (o manualmente con el botón derecho). Cada orden recibe cada aviso como máximo una vez.
+                                            </p>
+                                        </div>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-8 gap-1.5 text-xs"
+                                            disabled={runningFollowups || isDirty}
+                                            onClick={handleRunFollowupsNow}
+                                            title={
+                                                isDirty
+                                                    ? 'Guarda los cambios antes de ejecutar'
+                                                    : 'Buscar órdenes elegibles y enviar recordatorios pendientes ahora'
+                                            }
+                                        >
+                                            {runningFollowups ? (
+                                                <Loader2 className="size-3.5 animate-spin" />
+                                            ) : (
+                                                <Play className="size-3.5" />
+                                            )}
+                                            Ejecutar ahora
+                                        </Button>
+                                    </div>
+
+                                    <SectionCard
+                                        title="1. Recordatorio de presupuestos sin respuesta"
+                                        description="Avisa al cliente si su orden sigue en Confirmación de Presupuesto sin aprobar ni rechazar."
+                                        action={
+                                            <Switch
+                                                checked={Boolean(setting.budget_reminder_enabled)}
+                                                onCheckedChange={(v) =>
+                                                    patchSetting({ budget_reminder_enabled: v })
+                                                }
+                                            />
+                                        }
+                                    >
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Enviar después de (horas)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    max={720}
+                                                    value={setting.budget_reminder_hours ?? 24}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            budget_reminder_hours:
+                                                                Number(e.target.value) || 24,
+                                                        })
+                                                    }
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <Label className="text-xs">
+                                                    Variables disponibles: {'{{nombre}}'}, {'{{orden}}'}, {'{{equipo}}'}, {'{{monto}}'}, {'{{tracking_url}}'}
+                                                </Label>
+                                                <Textarea
+                                                    value={setting.budget_reminder_message ?? ''}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            budget_reminder_message: e.target.value,
+                                                        })
+                                                    }
+                                                    rows={3}
+                                                    className="text-sm"
+                                                    disabled={!setting.budget_reminder_enabled}
+                                                />
+                                            </div>
+                                        </div>
+                                    </SectionCard>
+
+                                    <SectionCard
+                                        title="2. Recordatorio de equipos listos sin retirar"
+                                        description="Recuerda al cliente pasar por su equipo cuando lleva varios días en Listo para Entregar."
+                                        action={
+                                            <Switch
+                                                checked={Boolean(setting.pickup_reminder_enabled)}
+                                                onCheckedChange={(v) =>
+                                                    patchSetting({ pickup_reminder_enabled: v })
+                                                }
+                                            />
+                                        }
+                                    >
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Enviar después de (días)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    max={90}
+                                                    value={setting.pickup_reminder_days ?? 3}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            pickup_reminder_days:
+                                                                Number(e.target.value) || 3,
+                                                        })
+                                                    }
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <Label className="text-xs">Mensaje de recordatorio de retiro</Label>
+                                                <Textarea
+                                                    value={setting.pickup_reminder_message ?? ''}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            pickup_reminder_message: e.target.value,
+                                                        })
+                                                    }
+                                                    rows={3}
+                                                    className="text-sm"
+                                                    disabled={!setting.pickup_reminder_enabled}
+                                                />
+                                            </div>
+                                        </div>
+                                    </SectionCard>
+
+                                    <SectionCard
+                                        title="3. Encuesta de satisfacción post-entrega (1 a 5 ⭐)"
+                                        description="Envía una encuesta automática tras entregar la reparación y registra la calificación por técnico y sucursal."
+                                        action={
+                                            <Switch
+                                                checked={Boolean(setting.csat_enabled)}
+                                                onCheckedChange={(v) => patchSetting({ csat_enabled: v })}
+                                            />
+                                        }
+                                    >
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Enviar tras entrega (horas)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    max={336}
+                                                    value={setting.csat_delay_hours ?? 24}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            csat_delay_hours:
+                                                                Number(e.target.value) || 24,
+                                                        })
+                                                    }
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <Label className="text-xs">Mensaje de encuesta (el cliente responde 1–5)</Label>
+                                                <Textarea
+                                                    value={setting.csat_message ?? ''}
+                                                    onChange={(e) =>
+                                                        patchSetting({ csat_message: e.target.value })
+                                                    }
+                                                    rows={3}
+                                                    className="text-sm"
+                                                    disabled={!setting.csat_enabled}
+                                                />
+                                            </div>
+                                        </div>
+                                    </SectionCard>
+
+                                    {/* Resumen de métricas CSAT */}
+                                    <SectionCard
+                                        title="Resultados de satisfacción (CSAT) y envíos"
+                                        description="Calificaciones capturadas automáticamente desde WhatsApp vinculadas a tus técnicos y sucursales."
+                                    >
+                                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                            <div className="rounded-xl border bg-background p-3.5">
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Promedio general
+                                                </p>
+                                                <p className="mt-1 flex items-center gap-1.5 text-xl font-bold">
+                                                    <Star className="size-5 fill-amber-400 text-amber-400" />
+                                                    <span>
+                                                        {csatSummary?.total_responses
+                                                            ? `${csatSummary.average_rating} / 5`
+                                                            : '—'}
+                                                    </span>
+                                                </p>
+                                            </div>
+                                            <div className="rounded-xl border bg-background p-3.5">
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Encuestas respondidas
+                                                </p>
+                                                <p className="mt-1 text-xl font-bold tabular-nums">
+                                                    {csatSummary?.total_responses ?? 0}
+                                                </p>
+                                            </div>
+                                            <div className="rounded-xl border bg-background p-3.5">
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Recordatorios enviados
+                                                </p>
+                                                <p className="mt-1 text-xl font-bold tabular-nums">
+                                                    {(csatSummary?.followups_sent.budget_reminder ?? 0) +
+                                                        (csatSummary?.followups_sent.pickup_reminder ?? 0)}
+                                                </p>
+                                            </div>
+                                            <div className="rounded-xl border bg-background p-3.5">
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Encuestas enviadas
+                                                </p>
+                                                <p className="mt-1 text-xl font-bold tabular-nums">
+                                                    {csatSummary?.followups_sent.csat_survey ?? 0}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                            <div className="space-y-2 rounded-xl border bg-background p-3.5">
+                                                <p className="text-xs font-semibold">Calidad por Técnico</p>
+                                                {csatSummary?.by_technician?.length ? (
+                                                    <div className="space-y-1.5">
+                                                        {csatSummary.by_technician.map((tech) => (
+                                                            <div
+                                                                key={tech.tecnico_id}
+                                                                className="flex items-center justify-between text-xs"
+                                                            >
+                                                                <span className="truncate font-medium">
+                                                                    {tech.nombre}
+                                                                </span>
+                                                                <span className="flex items-center gap-1.5 tabular-nums">
+                                                                    <Star className="size-3.5 fill-amber-400 text-amber-400" />
+                                                                    <strong>{tech.average}</strong>
+                                                                    <span className="text-muted-foreground">
+                                                                        ({tech.count})
+                                                                    </span>
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-xs text-muted-foreground">
+                                                        Sin calificaciones asociadas a técnicos aún.
+                                                    </p>
+                                                )}
+                                            </div>
+
+                                            <div className="space-y-2 rounded-xl border bg-background p-3.5">
+                                                <p className="text-xs font-semibold">Calidad por Sucursal</p>
+                                                {csatSummary?.by_branch?.length ? (
+                                                    <div className="space-y-1.5">
+                                                        {csatSummary.by_branch.map((branch) => (
+                                                            <div
+                                                                key={branch.sucursal_id}
+                                                                className="flex items-center justify-between text-xs"
+                                                            >
+                                                                <span className="truncate font-medium">
+                                                                    {branch.nombre}
+                                                                </span>
+                                                                <span className="flex items-center gap-1.5 tabular-nums">
+                                                                    <Star className="size-3.5 fill-amber-400 text-amber-400" />
+                                                                    <strong>{branch.average}</strong>
+                                                                    <span className="text-muted-foreground">
+                                                                        ({branch.count})
+                                                                    </span>
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-xs text-muted-foreground">
+                                                        Sin calificaciones asociadas a sucursales aún.
+                                                    </p>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {Boolean(csatSummary?.recent?.length) && (
+                                            <div className="space-y-2">
+                                                <p className="text-xs font-semibold">
+                                                    Últimas respuestas de clientes
+                                                </p>
+                                                <div className="space-y-1.5">
+                                                    {csatSummary?.recent.map((item) => (
+                                                        <div
+                                                            key={item.id}
+                                                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2 text-xs"
+                                                        >
+                                                            <div className="min-w-0 space-y-0.5">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="font-semibold">
+                                                                        #{item.numero_orden}
+                                                                    </span>
+                                                                    {item.tecnico_nombre && (
+                                                                        <span className="text-muted-foreground">
+                                                                            · {item.tecnico_nombre}
+                                                                        </span>
+                                                                    )}
+                                                                    {item.sucursal_nombre && (
+                                                                        <span className="text-muted-foreground">
+                                                                            · {item.sucursal_nombre}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                {item.comment && (
+                                                                    <p className="text-muted-foreground">
+                                                                        &ldquo;{item.comment}&rdquo;
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                            <Badge
+                                                                variant={
+                                                                    item.rating >= 4
+                                                                        ? 'default'
+                                                                        : 'destructive'
+                                                                }
+                                                                className="gap-1 text-xs"
+                                                            >
+                                                                <Star className="size-3 fill-current" />
+                                                                {item.rating}/5
+                                                            </Badge>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </SectionCard>
                                 </div>
                             )}

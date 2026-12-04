@@ -32,5 +32,11 @@ Schedule::command('tenants:prune-expired --days=10')
     ->dailyAt('03:00')
     ->description('Respaldo y eliminación definitiva de empresas con más de 10 días vencidas (prueba o suscripción)');
 
+// Seguimientos automáticos CRMInbox (presupuestos sin respuesta, equipos listos y encuestas CSAT)
+Schedule::command('crm-inbox:run-followups')
+    ->hourly()
+    ->withoutOverlapping()
+    ->description('Seguimientos automáticos de presupuestos, retiro de equipos y encuestas de satisfacción CSAT');
+
 
 

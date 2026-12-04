@@ -6,6 +6,7 @@ use App\Models\CrmInbox\CrmBotRule;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
+use App\Models\CrmInbox\CrmCsatResponse;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\OrdenReparacion;
@@ -33,7 +34,8 @@ class CrmBotService
         }
 
         $setting = CrmBotSetting::resolveFor($conversation->empresa_id, $conversation->sucursal_id);
-        if (! $setting || ! $setting->is_enabled) {
+        $isAwaitingCsat = is_string($conversation->bot_state) && str_starts_with($conversation->bot_state, 'awaiting_csat:');
+        if (! $setting || (! $setting->is_enabled && ! ($isAwaitingCsat && $setting->csat_enabled))) {
             return null;
         }
 
@@ -86,6 +88,10 @@ class CrmBotService
 
         if (! empty($decision['budget_action'])) {
             $this->applyBudgetAction($conversation, $decision['budget_action']);
+        }
+
+        if (! empty($decision['csat_action'])) {
+            $this->applyCsatAction($conversation, $decision['csat_action']);
         }
 
         $convUpdates = [
@@ -251,5 +257,34 @@ class CrmBotService
             'estado_nuevo' => OrdenReparacion::ESTADO_LISTO_SIN_SOLUCION,
             'comentario' => 'Presupuesto RECHAZADO por el cliente vía WhatsApp (CRMInbox Bot).' . $motivo,
         ]);
+    }
+
+    /**
+     * @param  array{orden_id: int, rating: int, comment: ?string}  $action
+     */
+    private function applyCsatAction(CrmConversation $conversation, array $action): void
+    {
+        $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+        if (! Schema::connection($conn)->hasTable('crm_csat_responses')) {
+            return;
+        }
+
+        $orden = OrdenReparacion::withoutGlobalScopes()
+            ->where('empresa_id', $conversation->empresa_id)
+            ->find((int) $action['orden_id']);
+
+        CrmCsatResponse::updateOrCreate(
+            ['orden_id' => (int) $action['orden_id']],
+            [
+                'empresa_id' => $conversation->empresa_id,
+                'sucursal_id' => $orden?->sucursal_id ?? $conversation->sucursal_id,
+                'tecnico_id' => $orden?->tecnico_id,
+                'contact_id' => $conversation->contact_id,
+                'conversation_id' => $conversation->id,
+                'rating' => max(1, min(5, (int) $action['rating'])),
+                'comment' => ! empty($action['comment']) ? (string) $action['comment'] : null,
+                'responded_at' => now(),
+            ]
+        );
     }
 }

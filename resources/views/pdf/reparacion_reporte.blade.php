@@ -339,6 +339,7 @@
 </head>
 <body>
 
+    @if(!($isPdf ?? false))
     <!-- BARRA SUPERIOR DE ACCIONES (SOLO EN NAVEGADOR WEB) -->
     <div class="print-btn-bar no-print">
         <div style="font-weight: 800; font-size: 13px; display: flex; items-center; gap: 8px;">
@@ -348,6 +349,7 @@
             <button onclick="window.print()" class="btn-print">🖨️ Imprimir / Guardar PDF</button>
         @endif
     </div>
+    @endif
 
     <!-- LÍNEA SUPERIOR DE DISEÑO CORPORATIVO -->
     <div class="top-accent-bar"></div>

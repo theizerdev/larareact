@@ -10,6 +10,7 @@ import {
     Loader2,
     MessageSquare,
     MessageSquarePlus,
+    Mic,
     PanelRightClose,
     PanelRightOpen,
     Paperclip,
@@ -17,6 +18,7 @@ import {
     Send,
     StickyNote,
     Tag as TagIcon,
+    Trash2,
     Wrench,
     X,
     Zap,
@@ -75,6 +77,8 @@ interface ChatPanelProps {
         body: string;
         isInternalNote: boolean;
         file: File | null;
+        isPtt?: boolean;
+        audioDuration?: number;
     }) => Promise<boolean>;
     onUpdateConversation: (payload: {
         status?: ConversationStatus;
@@ -122,6 +126,14 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatDuration(seconds: number): string {
+    const safe = Math.max(0, Math.floor(seconds));
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function ChatPanel({
     conversation,
     messages,
@@ -146,10 +158,48 @@ export default function ChatPanel({
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
     const [appliedExternalDraft, setAppliedExternalDraft] = useState<string | null>(null);
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
+    const [isRecording, setIsRecording] = useState(false);
+    const [recordingSeconds, setRecordingSeconds] = useState(0);
+    const [recordingError, setRecordingError] = useState<string | null>(null);
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
+    const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+    const mediaStreamRef = useRef<MediaStream | null>(null);
+    const audioChunksRef = useRef<Blob[]>([]);
+    const recordingTimerRef = useRef<number | null>(null);
+    const recordingSecondsRef = useRef<number>(0);
+    const cancelRecordingRef = useRef<boolean>(false);
+
+    const canRecordAudio =
+        typeof window !== 'undefined' &&
+        Boolean(navigator.mediaDevices?.getUserMedia) &&
+        typeof MediaRecorder !== 'undefined';
+
+    const cleanupAudioResources = () => {
+        if (recordingTimerRef.current !== null) {
+            window.clearInterval(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+        }
+
+        if (mediaStreamRef.current) {
+            mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+            mediaStreamRef.current = null;
+        }
+
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        recordingSecondsRef.current = 0;
+    };
+
+    useEffect(() => {
+        return () => {
+            cancelRecordingRef.current = true;
+            cleanupAudioResources();
+        };
+    }, []);
 
     if (externalDraft && externalDraft !== appliedExternalDraft) {
         setAppliedExternalDraft(externalDraft);
@@ -214,6 +264,93 @@ export default function ChatPanel({
             )
             .slice(0, 8);
     }, [body, isInternalNote, combinedTemplates]);
+
+    const startVoiceRecording = async () => {
+        if (!canRecordAudio || isRecording || sending || !conversation) {
+            return;
+        }
+
+        setRecordingError(null);
+        cancelRecordingRef.current = false;
+
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const preferredTypes = [
+                'audio/ogg;codecs=opus',
+                'audio/mp4',
+                'audio/webm;codecs=opus',
+                'audio/webm',
+            ];
+            const selectedMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+            const recorder = selectedMime
+                ? new MediaRecorder(stream, { mimeType: selectedMime })
+                : new MediaRecorder(stream);
+
+            audioChunksRef.current = [];
+            mediaStreamRef.current = stream;
+            mediaRecorderRef.current = recorder;
+
+            recorder.ondataavailable = (ev) => {
+                if (ev.data && ev.data.size > 0) {
+                    audioChunksRef.current.push(ev.data);
+                }
+            };
+
+            recorder.onstop = async () => {
+                const wasCancelled = cancelRecordingRef.current;
+                const durationSec = Math.max(1, recordingSecondsRef.current);
+                const mime = recorder.mimeType || selectedMime || 'audio/webm';
+                const chunks = [...audioChunksRef.current];
+
+                cleanupAudioResources();
+
+                if (wasCancelled || chunks.length === 0) {
+                    return;
+                }
+
+                const ext = mime.includes('ogg')
+                    ? 'ogg'
+                    : mime.includes('mp4')
+                      ? 'm4a'
+                      : 'webm';
+                const blob = new Blob(chunks, { type: mime });
+                const audioFile = new File([blob], `nota_voz_${Date.now()}.${ext}`, {
+                    type: mime,
+                });
+
+                await onSendMessage({
+                    body: '',
+                    isInternalNote: false,
+                    file: audioFile,
+                    isPtt: true,
+                    audioDuration: durationSec,
+                });
+            };
+
+            recorder.start(250);
+            setIsRecording(true);
+            setRecordingSeconds(0);
+            recordingSecondsRef.current = 0;
+
+            recordingTimerRef.current = window.setInterval(() => {
+                recordingSecondsRef.current += 1;
+                setRecordingSeconds(recordingSecondsRef.current);
+            }, 1000);
+        } catch {
+            cleanupAudioResources();
+            setRecordingError('No se pudo acceder al micrófono. Verifica los permisos del navegador.');
+        }
+    };
+
+    const stopVoiceRecording = (cancel: boolean) => {
+        cancelRecordingRef.current = cancel;
+
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+            mediaRecorderRef.current.stop();
+        } else {
+            cleanupAudioResources();
+        }
+    };
 
     const handleSubmit = async (e?: React.FormEvent) => {
         if (e) {
@@ -615,16 +752,38 @@ export default function ChatPanel({
                                         )}
 
                                         {msg.message_type === 'audio' && mediaSrc && (
-                                            <audio
-                                                controls
-                                                preload="metadata"
-                                                className="h-9 max-w-full"
-                                            >
-                                                <source
-                                                    src={mediaSrc}
-                                                    type={msg.media_mime || 'audio/ogg'}
-                                                />
-                                            </audio>
+                                            <div className="space-y-1">
+                                                {Boolean(msg.metadata?.is_ptt) && (
+                                                    <div
+                                                        className={cn(
+                                                            'flex items-center gap-1.5 text-[11px] font-medium',
+                                                            isOutbound
+                                                                ? 'text-emerald-100/90'
+                                                                : 'text-muted-foreground',
+                                                        )}
+                                                    >
+                                                        <Mic className="size-3" />
+                                                        <span>
+                                                            Nota de voz
+                                                            {typeof msg.metadata?.audio_duration ===
+                                                                'number' &&
+                                                            msg.metadata.audio_duration > 0
+                                                                ? ` · ${formatDuration(msg.metadata.audio_duration)}`
+                                                                : ''}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                <audio
+                                                    controls
+                                                    preload="metadata"
+                                                    className="h-9 max-w-full"
+                                                >
+                                                    <source
+                                                        src={mediaSrc}
+                                                        type={msg.media_mime || 'audio/ogg'}
+                                                    />
+                                                </audio>
+                                            </div>
                                         )}
 
                                         {msg.message_type === 'document' && mediaSrc && (
@@ -804,114 +963,191 @@ export default function ChatPanel({
                         )}
                     </div>
 
-                    {/* Área de texto holgada */}
-                    <textarea
-                        ref={textareaRef}
-                        value={body}
-                        onChange={(e) => setBody(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                        rows={2}
-                        placeholder={
-                            isInternalNote
-                                ? 'Escribe una nota interna solo visible para tu equipo...'
-                                : 'Escribe un mensaje o / para usar una respuesta rápida...'
-                        }
-                        className="max-h-36 min-h-[60px] w-full resize-none bg-transparent px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
-                    />
-
-                    {/* Barra inferior de acciones dentro de la tarjeta */}
-                    <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
-                        <div className="flex items-center gap-1.5">
-                            {!isInternalNote && (
-                                <>
-                                    <Button
+                    {/* Área de texto o barra activa de grabación de voz */}
+                    {isRecording ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4">
+                            <div className="flex items-center gap-3">
+                                <span className="relative flex size-3">
+                                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-500 opacity-75" />
+                                    <span className="relative inline-flex size-3 rounded-full bg-rose-500" />
+                                </span>
+                                <div className="space-y-0.5">
+                                    <p className="text-xs font-semibold text-foreground">
+                                        Grabando nota de voz...
+                                    </p>
+                                    <p className="font-mono text-xs text-rose-600 tabular-nums dark:text-rose-400">
+                                        {formatDuration(recordingSeconds)}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 gap-1.5 text-xs text-destructive hover:text-destructive"
+                                    onClick={() => stopVoiceRecording(true)}
+                                >
+                                    <Trash2 className="size-3.5" />
+                                    Cancelar
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    className="h-8 gap-1.5 bg-emerald-600 px-3.5 text-xs font-medium text-white hover:bg-emerald-700"
+                                    disabled={sending}
+                                    onClick={() => stopVoiceRecording(false)}
+                                >
+                                    {sending ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Send className="size-3.5" />
+                                    )}
+                                    Enviar nota de voz
+                                </Button>
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            {recordingError && (
+                                <div className="flex items-center justify-between gap-2 bg-rose-500/10 px-3.5 py-1.5 text-xs text-rose-600 dark:text-rose-400">
+                                    <span>{recordingError}</span>
+                                    <button
                                         type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
-                                        onClick={() => fileInputRef.current?.click()}
+                                        onClick={() => setRecordingError(null)}
+                                        aria-label="Cerrar aviso"
                                     >
-                                        <Paperclip className="size-3.5" />
-                                        <span className="hidden sm:inline">Adjuntar</span>
-                                    </Button>
+                                        <X className="size-3.5" />
+                                    </button>
+                                </div>
+                            )}
 
-                                    {combinedTemplates.length > 0 && (
-                                        <Popover>
-                                            <PopoverTrigger asChild>
+                            {/* Área de texto holgada */}
+                            <textarea
+                                ref={textareaRef}
+                                value={body}
+                                onChange={(e) => setBody(e.target.value)}
+                                onKeyDown={handleKeyDown}
+                                rows={2}
+                                placeholder={
+                                    isInternalNote
+                                        ? 'Escribe una nota interna solo visible para tu equipo...'
+                                        : 'Escribe un mensaje o / para usar una respuesta rápida...'
+                                }
+                                className="max-h-36 min-h-[60px] w-full resize-none bg-transparent px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+                            />
+
+                            {/* Barra inferior de acciones dentro de la tarjeta */}
+                            <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
+                                <div className="flex items-center gap-1.5">
+                                    {!isInternalNote && (
+                                        <>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                                onClick={() => fileInputRef.current?.click()}
+                                            >
+                                                <Paperclip className="size-3.5" />
+                                                <span className="hidden sm:inline">Adjuntar</span>
+                                            </Button>
+
+                                            {canRecordAudio && (
                                                 <Button
                                                     type="button"
                                                     variant="ghost"
                                                     size="sm"
-                                                    className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                                    className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-emerald-600 dark:hover:text-emerald-400"
+                                                    onClick={startVoiceRecording}
+                                                    disabled={sending}
+                                                    title="Grabar nota de voz desde el micrófono"
                                                 >
-                                                    <Zap className="size-3.5 text-amber-500" />
-                                                    <span className="hidden sm:inline">
-                                                        Plantillas
-                                                    </span>
+                                                    <Mic className="size-3.5" />
+                                                    <span className="hidden sm:inline">Audio</span>
                                                 </Button>
-                                            </PopoverTrigger>
-                                            <PopoverContent
-                                                align="start"
-                                                className="max-h-72 w-80 overflow-y-auto p-1.5"
-                                            >
-                                                <p className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground">
-                                                    Plantillas y respuestas rápidas
-                                                </p>
-                                                {combinedTemplates.map((tpl) => (
-                                                    <button
-                                                        key={tpl.key}
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setBody(tpl.body);
-                                                            textareaRef.current?.focus();
-                                                        }}
-                                                        className="w-full space-y-0.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
+                                            )}
+
+                                            {combinedTemplates.length > 0 && (
+                                                <Popover>
+                                                    <PopoverTrigger asChild>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                                        >
+                                                            <Zap className="size-3.5 text-amber-500" />
+                                                            <span className="hidden sm:inline">
+                                                                Plantillas
+                                                            </span>
+                                                        </Button>
+                                                    </PopoverTrigger>
+                                                    <PopoverContent
+                                                        align="start"
+                                                        className="max-h-72 w-80 overflow-y-auto p-1.5"
                                                     >
-                                                        <div className="flex items-center justify-between gap-2">
-                                                            <span className="truncate font-medium">
-                                                                {tpl.title}
-                                                            </span>
-                                                            <span className="shrink-0 text-[10px] text-muted-foreground">
-                                                                {tpl.source === 'Plantilla FixSale'
-                                                                    ? 'FixSale'
-                                                                    : tpl.shortcut}
-                                                            </span>
-                                                        </div>
-                                                        <p className="line-clamp-1 text-[11px] text-muted-foreground">
-                                                            {tpl.body}
+                                                        <p className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground">
+                                                            Plantillas y respuestas rápidas
                                                         </p>
-                                                    </button>
-                                                ))}
-                                            </PopoverContent>
-                                        </Popover>
+                                                        {combinedTemplates.map((tpl) => (
+                                                            <button
+                                                                key={tpl.key}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setBody(tpl.body);
+                                                                    textareaRef.current?.focus();
+                                                                }}
+                                                                className="w-full space-y-0.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
+                                                            >
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <span className="truncate font-medium">
+                                                                        {tpl.title}
+                                                                    </span>
+                                                                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                                                                        {tpl.source ===
+                                                                        'Plantilla FixSale'
+                                                                            ? 'FixSale'
+                                                                            : tpl.shortcut}
+                                                                    </span>
+                                                                </div>
+                                                                <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                                                                    {tpl.body}
+                                                                </p>
+                                                            </button>
+                                                        ))}
+                                                    </PopoverContent>
+                                                </Popover>
+                                            )}
+                                        </>
                                     )}
-                                </>
-                            )}
 
-                            <span className="hidden pl-1.5 text-[11px] text-muted-foreground xl:inline">
-                                Enter enviar · Shift+Enter nueva línea
-                            </span>
-                        </div>
+                                    <span className="hidden pl-1.5 text-[11px] text-muted-foreground xl:inline">
+                                        Enter enviar · Shift+Enter nueva línea
+                                    </span>
+                                </div>
 
-                        <Button
-                            type="submit"
-                            size="sm"
-                            disabled={sending || (!body.trim() && !selectedFile)}
-                            className={cn(
-                                'h-8 gap-1.5 px-4 text-xs font-medium',
-                                isInternalNote
-                                    ? 'bg-amber-500 text-amber-950 hover:bg-amber-600'
-                                    : 'bg-emerald-600 text-white hover:bg-emerald-700',
-                            )}
-                        >
-                            {sending ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                                <Send className="size-3.5" />
-                            )}
-                            {isInternalNote ? 'Guardar nota' : 'Enviar'}
-                        </Button>
-                    </div>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    disabled={sending || (!body.trim() && !selectedFile)}
+                                    className={cn(
+                                        'h-8 gap-1.5 px-4 text-xs font-medium',
+                                        isInternalNote
+                                            ? 'bg-amber-500 text-amber-950 hover:bg-amber-600'
+                                            : 'bg-emerald-600 text-white hover:bg-emerald-700',
+                                    )}
+                                >
+                                    {sending ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Send className="size-3.5" />
+                                    )}
+                                    {isInternalNote ? 'Guardar nota' : 'Enviar'}
+                                </Button>
+                            </div>
+                        </>
+                    )}
                 </div>
             </form>
 

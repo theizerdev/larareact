@@ -23,7 +23,8 @@ interface BotEngineInterface
      *   internal_note: ?string,
      *   mark_welcome_sent: bool,
      *   contact_custom_fields_merge?: array<string, mixed>,
-     *   budget_action?: array{orden_id: int, decision: string, motivo: ?string}|null
+     *   budget_action?: array{orden_id: int, decision: string, motivo: ?string}|null,
+     *   csat_action?: array{orden_id: int, rating: int, comment: ?string}|null
      * }|null
      */
     public function evaluate(

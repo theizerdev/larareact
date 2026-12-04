@@ -12,6 +12,8 @@ use App\Models\CrmInbox\CrmBotRule;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
+use App\Models\CrmInbox\CrmCsatResponse;
+use App\Models\CrmInbox\CrmFollowupLog;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
@@ -20,13 +22,16 @@ use App\Models\Empresa;
 use App\Models\OrdenReparacion;
 use App\Models\Pais;
 use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\Servicio;
 use App\Models\Sucursal;
 use App\Models\User;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
+use App\Services\CrmInbox\CrmFollowupService;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -59,6 +64,11 @@ class CrmInboxTest extends TestCase
 
         Artisan::call('migrate', [
             '--path' => 'database/migrations/2026_12_04_000002_create_crm_bot_tables.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_04_000004_create_crm_followups_and_csat_tables.php',
             '--force' => true,
         ]);
 
@@ -288,6 +298,7 @@ class CrmInboxTest extends TestCase
             $table->unsignedBigInteger('sucursal_id')->nullable();
             $table->string('numero_orden');
             $table->unsignedBigInteger('cliente_id')->nullable();
+            $table->unsignedBigInteger('tecnico_id')->nullable();
             $table->string('cliente_nombre')->nullable();
             $table->string('cliente_telefono')->nullable();
             $table->string('tipo_dispositivo')->default('Smartphone');
@@ -295,9 +306,13 @@ class CrmInboxTest extends TestCase
             $table->string('modelo_nombre')->nullable();
             $table->text('descripcion_falla')->nullable();
             $table->string('estado_orden')->default('recibido');
+            $table->decimal('costo_mano_obra', 12, 2)->default(0);
+            $table->decimal('costo_repuestos', 12, 2)->default(0);
             $table->decimal('costo_estimado', 12, 2)->default(0);
+            $table->decimal('anticipo', 12, 2)->default(0);
             $table->decimal('saldo_restante', 12, 2)->default(0);
             $table->dateTime('fecha_recepcion')->nullable();
+            $table->dateTime('fecha_entrega')->nullable();
             $table->timestamps();
         });
 
@@ -316,14 +331,29 @@ class CrmInboxTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('empresa_id')->nullable();
             $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
             $table->unsignedBigInteger('cliente_id')->nullable();
             $table->string('codigo_ticket');
             $table->string('cliente_nombre')->nullable();
             $table->string('metodo_pago')->nullable();
+            $table->decimal('subtotal', 12, 2)->default(0);
+            $table->decimal('impuesto', 12, 2)->default(0);
+            $table->decimal('descuento', 12, 2)->default(0);
             $table->decimal('total', 12, 2)->default(0);
             $table->string('estado')->default('completada');
             $table->boolean('es_credito')->default(false);
             $table->decimal('saldo_credito', 12, 2)->default(0);
+            $table->text('notas')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('sale_items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('sale_id');
+            $table->string('nombre');
+            $table->integer('cantidad')->default(1);
+            $table->decimal('precio_unitario', 12, 2)->default(0);
+            $table->decimal('subtotal', 12, 2)->default(0);
             $table->timestamps();
         });
     }
@@ -1280,5 +1310,391 @@ class CrmInboxTest extends TestCase
         $this->assertSame(0, $msg->conversation->unread_count);
 
         Event::assertDispatched(CrmMessageSent::class);
+    }
+
+    public function test_send_pdf_document_for_repair_order_and_pos_sale(): void
+    {
+        Storage::fake('public');
+
+        $sentMedia = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendMedia')->willReturnCallback(function ($emp, $suc, $phone, $path, $type, $caption, $opts) use (&$sentMedia) {
+            $sentMedia[] = [
+                'path' => $path,
+                'type' => $type,
+                'caption' => $caption,
+                'filename' => $opts['filename'] ?? null,
+                'starts_with_pdf' => file_exists($path) && str_starts_with((string) file_get_contents($path), '%PDF-'),
+            ];
+
+            return [
+                'success' => true,
+                'external_message_id' => 'PDF_MSG_' . count($sentMedia),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584121239988',
+            'name' => 'Sofía Díaz',
+        ]);
+        $conv = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+
+        $orden = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-2026-PDF1',
+            'cliente_nombre' => 'Sofía Díaz',
+            'cliente_telefono' => '04121239988',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Apple',
+            'modelo_nombre' => 'iPhone 14',
+            'descripcion_falla' => 'Cambio de pantalla OLED',
+            'estado_orden' => 'en_reparacion',
+            'costo_estimado' => 140.00,
+            'anticipo' => 40.00,
+            'saldo_restante' => 100.00,
+            'fecha_recepcion' => now(),
+        ]);
+
+        $sale = Sale::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'user_id' => $this->adminUser->id,
+            'codigo_ticket' => 'VTA-PDF-001',
+            'cliente_nombre' => 'Sofía Díaz',
+            'metodo_pago' => 'transferencia',
+            'subtotal' => 35.00,
+            'total' => 35.00,
+            'estado' => 'completada',
+            'es_credito' => true,
+            'saldo_credito' => 15.00,
+        ]);
+        SaleItem::create([
+            'sale_id' => $sale->id,
+            'nombre' => 'Cargador USB-C 30W',
+            'cantidad' => 1,
+            'precio_unitario' => 35.00,
+            'subtotal' => 35.00,
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conv->id}/send-document", [
+                'type' => 'repair_order',
+                'record_id' => $orden->id,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('message.message_type', 'document')
+            ->assertJsonPath('message.media_mime', 'application/pdf');
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conv->id}/send-document", [
+                'type' => 'sale',
+                'record_id' => $sale->id,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('message.message_type', 'document')
+            ->assertJsonPath('message.media_mime', 'application/pdf');
+
+        $this->assertCount(2, $sentMedia);
+        $this->assertTrue($sentMedia[0]['starts_with_pdf']);
+        $this->assertSame('Orden_ORD-2026-PDF1.pdf', $sentMedia[0]['filename']);
+        $this->assertTrue($sentMedia[1]['starts_with_pdf']);
+        $this->assertSame('Comprobante_VTA-PDF-001.pdf', $sentMedia[1]['filename']);
+    }
+
+    public function test_send_voice_note_ptt_forwards_audio_type_and_duration_metadata(): void
+    {
+        Storage::fake('public');
+
+        $capturedMedia = null;
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendMedia')->willReturnCallback(function ($emp, $suc, $phone, $path, $type, $caption, $opts) use (&$capturedMedia) {
+            $capturedMedia = ['type' => $type, 'opts' => $opts];
+
+            return [
+                'success' => true,
+                'external_message_id' => 'PTT_MSG_1',
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584126661122',
+            'name' => 'Diego',
+        ]);
+        $conv = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+
+        $audioUpload = UploadedFile::fake()->create('nota_voz.ogg', 24, 'audio/ogg');
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->post("/admin/crm-inbox/api/conversations/{$conv->id}/messages", [
+                'is_internal_note' => 0,
+                'is_ptt' => 1,
+                'audio_duration' => 14,
+                'file' => $audioUpload,
+            ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('message.message_type', 'audio')
+            ->assertJsonPath('message.metadata.is_ptt', true)
+            ->assertJsonPath('message.metadata.audio_duration', 14);
+
+        $this->assertNotNull($capturedMedia);
+        $this->assertSame('audio', $capturedMedia['type']);
+        $this->assertTrue((bool) ($capturedMedia['opts']['is_ptt'] ?? false));
+        $this->assertSame(14, (int) ($capturedMedia['opts']['audio_duration'] ?? 0));
+    }
+
+    public function test_automated_followups_send_budget_pickup_and_csat_once_without_duplicates(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = ['phone' => $phone, 'text' => $text];
+
+            return [
+                'success' => true,
+                'external_message_id' => 'FOLLOWUP_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'budget_reminder_enabled' => true,
+            'budget_reminder_hours' => 24,
+            'pickup_reminder_enabled' => true,
+            'pickup_reminder_days' => 3,
+            'csat_enabled' => true,
+            'csat_delay_hours' => 24,
+        ]));
+
+        $ordenBudget = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-FU-BUDGET',
+            'cliente_nombre' => 'Ana Presupuesto',
+            'cliente_telefono' => '04120001111',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Samsung',
+            'modelo_nombre' => 'A54',
+            'estado_orden' => 'confirmacion_presupuesto',
+            'costo_estimado' => 80,
+            'saldo_restante' => 80,
+        ]);
+        OrdenReparacion::withoutGlobalScopes()->where('id', $ordenBudget->id)->update(['updated_at' => now()->subHours(30)]);
+
+        $ordenPickup = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-FU-PICKUP',
+            'cliente_nombre' => 'Luis Retiro',
+            'cliente_telefono' => '04120002222',
+            'tipo_dispositivo' => 'Laptop',
+            'marca_nombre' => 'HP',
+            'modelo_nombre' => 'Pavilion',
+            'estado_orden' => 'listo_reparado',
+            'costo_estimado' => 65,
+            'saldo_restante' => 65,
+        ]);
+        OrdenReparacion::withoutGlobalScopes()->where('id', $ordenPickup->id)->update(['updated_at' => now()->subDays(5)]);
+
+        $ordenDelivered = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'tecnico_id' => $this->adminUser->id,
+            'numero_orden' => 'ORD-FU-CSAT',
+            'cliente_nombre' => 'Laura Encuesta',
+            'cliente_telefono' => '04120003333',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Xiaomi',
+            'modelo_nombre' => 'Note 13',
+            'estado_orden' => 'entregado_reparado',
+            'costo_estimado' => 50,
+            'saldo_restante' => 0,
+            'fecha_entrega' => now()->subHours(30),
+        ]);
+
+        $service = app(CrmFollowupService::class);
+        $first = $service->runForEmpresa($this->empresa->id);
+
+        $this->assertSame(1, $first['budget_reminders']);
+        $this->assertSame(1, $first['pickup_reminders']);
+        $this->assertSame(1, $first['csat_surveys']);
+        $this->assertSame(0, $first['errors']);
+        $this->assertCount(3, $sentTexts);
+
+        $csatContact = CrmContact::where('empresa_id', $this->empresa->id)->where('phone', '584120003333')->first();
+        $this->assertNotNull($csatContact);
+        $csatConv = CrmConversation::where('contact_id', $csatContact->id)->first();
+        $this->assertSame('awaiting_csat:' . $ordenDelivered->id, $csatConv->bot_state);
+
+        $this->assertSame(3, CrmFollowupLog::where('empresa_id', $this->empresa->id)->count());
+
+        // Segunda ejecución no debe duplicar ningún recordatorio ni encuesta
+        $second = $service->runForEmpresa($this->empresa->id);
+        $this->assertSame(0, $second['budget_reminders']);
+        $this->assertSame(0, $second['pickup_reminders']);
+        $this->assertSame(0, $second['csat_surveys']);
+    }
+
+    public function test_csat_reply_captures_rating_comment_and_aggregates_by_technician_and_branch(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'CSAT_ACK_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'csat_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        $ordenOk = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'tecnico_id' => $this->adminUser->id,
+            'numero_orden' => 'ORD-CSAT-5',
+            'cliente_nombre' => 'Cliente Feliz',
+            'cliente_telefono' => '04127771111',
+            'estado_orden' => 'entregado_reparado',
+        ]);
+        $contactOk = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584127771111',
+            'name' => 'Cliente Feliz',
+        ]);
+        $convOk = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contactOk->id,
+            'status' => 'open',
+            'bot_state' => 'awaiting_csat:' . $ordenOk->id,
+        ]);
+
+        // Respuesta positiva 5/5 con comentario
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584127771111',
+                'push_name' => 'Cliente Feliz',
+                'message_id' => 'CSAT_IN_5',
+                'text' => '5 Excelente trabajo muy rápido',
+            ],
+        ])->assertOk();
+
+        $convOk->refresh();
+        $this->assertNull($convOk->bot_state);
+        $this->assertFalse($convOk->bot_paused);
+        $this->assertTrue($convOk->tags->contains('name', 'CSAT Positivo'));
+
+        $csat5 = CrmCsatResponse::where('orden_id', $ordenOk->id)->first();
+        $this->assertNotNull($csat5);
+        $this->assertSame(5, $csat5->rating);
+        $this->assertSame('Excelente trabajo muy rápido', $csat5->comment);
+        $this->assertSame($this->adminUser->id, $csat5->tecnico_id);
+
+        // Respuesta baja 2/5 debe pausar el bot y etiquetar CSAT Bajo
+        $ordenLow = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'tecnico_id' => $this->adminUser->id,
+            'numero_orden' => 'ORD-CSAT-2',
+            'cliente_nombre' => 'Cliente Inconforme',
+            'cliente_telefono' => '04127772222',
+            'estado_orden' => 'entregado_reparado',
+        ]);
+        $contactLow = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584127772222',
+            'name' => 'Cliente Inconforme',
+        ]);
+        $convLow = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contactLow->id,
+            'status' => 'open',
+            'bot_state' => 'awaiting_csat:' . $ordenLow->id,
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584127772222',
+                'push_name' => 'Cliente Inconforme',
+                'message_id' => 'CSAT_IN_2',
+                'text' => '2 Tardo mucho en entregar',
+            ],
+        ])->assertOk();
+
+        $convLow->refresh();
+        $this->assertTrue($convLow->bot_paused);
+        $this->assertTrue($convLow->tags->contains('name', 'CSAT Bajo'));
+        $this->assertDatabaseHas('crm_csat_responses', [
+            'orden_id' => $ordenLow->id,
+            'rating' => 2,
+        ]);
+
+        // Verificar endpoint de resumen CSAT (promedio 3.5 con 2 respuestas)
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->getJson('/admin/crm-inbox/api/bot/csat-summary')
+            ->assertOk()
+            ->assertJsonPath('total_responses', 2)
+            ->assertJsonPath('average_rating', 3.5)
+            ->assertJsonPath('by_technician.0.tecnico_id', $this->adminUser->id)
+            ->assertJsonPath('by_branch.0.sucursal_id', $this->sucursal->id);
     }
 }

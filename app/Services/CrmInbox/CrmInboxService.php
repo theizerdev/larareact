@@ -342,10 +342,20 @@ class CrmInboxService
         /** @var UploadedFile|null $uploadedFile */
         $uploadedFile = $options['uploaded_file'] ?? null;
         if ($uploadedFile instanceof UploadedFile) {
-            $mediaMime = $uploadedFile->getMimeType() ?: 'application/octet-stream';
+            $mediaMime = $uploadedFile->getMimeType() ?: ($uploadedFile->getClientMimeType() ?: 'application/octet-stream');
             $mediaFilename = $uploadedFile->getClientOriginalName() ?: ('archivo_' . time());
-            $mediaType = $this->detectMediaTypeFromMime($mediaMime, $mediaFilename);
+            $mediaType = ! empty($options['is_ptt'])
+                ? 'audio'
+                : $this->detectMediaTypeFromMime($mediaMime, $mediaFilename);
             $storedMediaPath = $uploadedFile->store("crm-inbox/{$conversation->empresa_id}", 'public');
+            $channelMediaTarget = Storage::disk('public')->path($storedMediaPath);
+        } elseif (! empty($options['stored_media_path'])) {
+            $storedMediaPath = (string) $options['stored_media_path'];
+            $mediaFilename = ! empty($options['media_filename'])
+                ? (string) $options['media_filename']
+                : basename($storedMediaPath);
+            $mediaMime = ! empty($options['media_mime']) ? (string) $options['media_mime'] : 'application/pdf';
+            $mediaType = (string) ($options['media_type'] ?? $this->detectMediaTypeFromMime($mediaMime, $mediaFilename));
             $channelMediaTarget = Storage::disk('public')->path($storedMediaPath);
         } elseif (! empty($options['media_url'])) {
             $channelMediaTarget = (string) $options['media_url'];
@@ -360,6 +370,9 @@ class CrmInboxService
         $adapterOptions = [
             'sync' => $options['sync'] ?? true,
             'instance' => $conversation->instance_name,
+            'filename' => $mediaFilename,
+            'is_ptt' => ! empty($options['is_ptt']),
+            'audio_duration' => (int) ($options['audio_duration'] ?? 0),
         ];
 
         if ($channelMediaTarget !== null) {
@@ -383,11 +396,16 @@ class CrmInboxService
         }
 
         $isBot = ! empty($options['is_bot']);
+        $isPtt = ! empty($options['is_ptt']);
+        $audioDuration = (int) ($options['audio_duration'] ?? 0);
         $metadata = array_filter([
             'error' => $result['error'] ?? null,
             'media_url_external' => ($storedMediaPath === null && $channelMediaTarget) ? $channelMediaTarget : null,
             'is_bot' => $isBot ? true : null,
             'bot_meta' => $isBot ? ($options['bot_meta'] ?? null) : null,
+            'is_ptt' => $isPtt ? true : null,
+            'audio_duration' => $audioDuration > 0 ? $audioDuration : null,
+            'document_source' => $options['document_source'] ?? null,
         ]);
 
         $message = CrmMessage::create([
@@ -887,7 +905,7 @@ class CrmInboxService
         if (str_starts_with($mime, 'image/') || in_array($ext, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true)) {
             return 'image';
         }
-        if (str_starts_with($mime, 'audio/') || in_array($ext, ['ogg', 'mp3', 'wav', 'm4a', 'opus'], true)) {
+        if (str_starts_with($mime, 'audio/') || in_array($ext, ['ogg', 'mp3', 'wav', 'm4a', 'opus', 'webm'], true)) {
             return 'audio';
         }
 

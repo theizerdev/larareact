@@ -169,6 +169,48 @@ export interface CrmBotSettingRecord {
     max_bot_replies_per_hour: number;
     reply_cooldown_seconds: number;
     menu_options: CrmBotMenuOption[];
+    budget_reminder_enabled?: boolean;
+    budget_reminder_hours?: number;
+    budget_reminder_message?: string | null;
+    pickup_reminder_enabled?: boolean;
+    pickup_reminder_days?: number;
+    pickup_reminder_message?: string | null;
+    csat_enabled?: boolean;
+    csat_delay_hours?: number;
+    csat_message?: string | null;
+}
+
+export interface CrmCsatSummary {
+    total_responses: number;
+    average_rating: number;
+    distribution: Record<string, number>;
+    by_technician: {
+        tecnico_id: number;
+        nombre: string;
+        average: number;
+        count: number;
+    }[];
+    by_branch: {
+        sucursal_id: number;
+        nombre: string;
+        average: number;
+        count: number;
+    }[];
+    recent: {
+        id: number;
+        orden_id: number;
+        numero_orden: string;
+        tecnico_nombre: string | null;
+        sucursal_nombre: string | null;
+        rating: number;
+        comment: string | null;
+        responded_at: string | null;
+    }[];
+    followups_sent: {
+        budget_reminder: number;
+        pickup_reminder: number;
+        csat_survey: number;
+    };
 }
 
 export interface CrmBotRuleRecord {
