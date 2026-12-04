@@ -365,7 +365,7 @@ export default function ConversationList({
                 )}
             </div>
 
-            <div className="flex w-full items-center gap-1 overflow-x-auto border-b px-2">
+            <div className="flex w-full flex-wrap items-center gap-x-1 border-b px-2">
                 {tabs.map((t) => {
                     const isActive = tab === t.key;
 
@@ -375,7 +375,7 @@ export default function ConversationList({
                             type="button"
                             onClick={() => onTabChange(t.key)}
                             className={cn(
-                                'relative flex shrink-0 items-center justify-center gap-1 border-b-2 px-1.5 py-2.5 text-[11px] whitespace-nowrap transition-colors',
+                                'relative flex shrink-0 items-center justify-center gap-1 border-b-2 px-1.5 py-2 text-[11px] whitespace-nowrap transition-colors',
                                 isActive
                                     ? 'border-emerald-500 font-semibold text-foreground'
                                     : 'border-transparent text-muted-foreground hover:text-foreground',
