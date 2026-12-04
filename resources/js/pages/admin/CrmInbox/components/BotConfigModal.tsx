@@ -1,5 +1,26 @@
-import { Bot, Play, Plus, Save, Send, Shield, Sparkles, Trash2 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import {
+    ArrowDown,
+    ArrowUp,
+    Bot,
+    Clock,
+    Copy,
+    FlaskConical,
+    ListTree,
+    Loader2,
+    MessageSquareText,
+    Pencil,
+    Play,
+    Plus,
+    RotateCcw,
+    Save,
+    Search,
+    Send,
+    Shield,
+    Sparkles,
+    Trash2,
+    X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,7 +28,6 @@ import {
     Dialog,
     DialogContent,
     DialogDescription,
-    DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -20,13 +40,13 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import type {
     BotActionType,
     BotMatchType,
     CrmAgent,
+    CrmBotMenuOption,
     CrmBotRuleRecord,
     CrmBotSettingRecord,
     CrmBotSimulationResult,
@@ -44,31 +64,37 @@ interface BotConfigModalProps {
     onBotStatusChanged: (enabled: boolean) => void;
 }
 
-const ACTION_LABELS: Record<BotActionType, string> = {
-    reply: 'Responder texto fijo',
-    repair_status: 'Consultar Reparación FixSale',
-    catalog_search: 'Buscar Catálogo (Servicios/Productos)',
-    branch_info: 'Info y Horario de Sucursal',
-    lead_capture: 'Pre-cotización guiada (Lead Capture)',
-    handoff_human: 'Escalar a Asesor Humano',
+type SectionKey = 'general' | 'menu' | 'hours' | 'handoff' | 'rules' | 'simulator';
+
+const ACTION_META: Record<BotActionType, { label: string; hint: string }> = {
+    reply: { label: 'Responder texto fijo', hint: 'Envía exactamente el texto que escribas abajo.' },
+    repair_status: { label: 'Consultar reparación FixSale', hint: 'Busca las órdenes del cliente por teléfono o número de orden.' },
+    catalog_search: { label: 'Buscar en catálogo', hint: 'Busca servicios y productos con precio y disponibilidad.' },
+    branch_info: { label: 'Info y horario de sucursal', hint: 'Responde con dirección, horario y teléfono de la sucursal.' },
+    lead_capture: { label: 'Pre-cotización guiada', hint: 'Pide marca/modelo y falla, y etiqueta la conversación como Cotización.' },
+    handoff_human: { label: 'Escalar a asesor humano', hint: 'Avisa al cliente, etiqueta “Atención Humana” y pausa el bot.' },
 };
 
-const MATCH_LABELS: Record<BotMatchType, string> = {
-    contains: 'Contiene palabra',
-    exact: 'Coincidencia exacta',
-    starts_with: 'Empieza por',
-    regex: 'Expresión regular',
+const MATCH_META: Record<BotMatchType, { label: string; hint: string }> = {
+    contains: { label: 'Contiene', hint: 'El mensaje incluye la palabra en cualquier parte.' },
+    exact: { label: 'Exacta', hint: 'El mensaje completo es igual a la palabra.' },
+    starts_with: { label: 'Empieza por', hint: 'El mensaje comienza con la palabra.' },
+    regex: { label: 'Regex', hint: 'Expresión regular avanzada, ej. /garant(i|í)a/i' },
 };
 
 const WEEK_DAYS = [
-    { day: 1, label: 'L' },
-    { day: 2, label: 'M' },
-    { day: 3, label: 'X' },
-    { day: 4, label: 'J' },
-    { day: 5, label: 'V' },
-    { day: 6, label: 'S' },
-    { day: 7, label: 'D' },
+    { day: 1, label: 'Lun' },
+    { day: 2, label: 'Mar' },
+    { day: 3, label: 'Mié' },
+    { day: 4, label: 'Jue' },
+    { day: 5, label: 'Vie' },
+    { day: 6, label: 'Sáb' },
+    { day: 7, label: 'Dom' },
 ];
+
+const TEMPLATE_VARIABLES = ['{{nombre}}', '{{empresa}}', '{{sucursal}}', '{{horario}}', '{{direccion}}'];
+
+const MAX_MENU_OPTIONS = 10;
 
 interface SimMessage {
     id: number;
@@ -77,29 +103,158 @@ interface SimMessage {
     meta?: string;
 }
 
+interface RuleForm {
+    name: string;
+    keywords: string[];
+    match_type: BotMatchType;
+    action_type: BotActionType;
+    response_text: string;
+    assign_tag_id: string;
+    assign_user_id: string;
+    priority: string;
+    is_active: boolean;
+}
+
+const EMPTY_RULE_FORM: RuleForm = {
+    name: '',
+    keywords: [],
+    match_type: 'contains',
+    action_type: 'reply',
+    response_text: '',
+    assign_tag_id: 'none',
+    assign_user_id: 'none',
+    priority: '10',
+    is_active: true,
+};
+
+function ruleToForm(rule: CrmBotRuleRecord): RuleForm {
+    return {
+        name: rule.name,
+        keywords: [...rule.keywords],
+        match_type: rule.match_type,
+        action_type: rule.action_type,
+        response_text: rule.response_text ?? '',
+        assign_tag_id: rule.assign_tag_id ? String(rule.assign_tag_id) : 'none',
+        assign_user_id: rule.assign_user_id ? String(rule.assign_user_id) : 'none',
+        priority: String(rule.priority ?? 10),
+        is_active: rule.is_active,
+    };
+}
+
+function SectionCard({
+    title,
+    description,
+    action,
+    children,
+}: {
+    title: string;
+    description?: string;
+    action?: React.ReactNode;
+    children: React.ReactNode;
+}) {
+    return (
+        <section className="rounded-xl border bg-card">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-3.5">
+                <div className="space-y-0.5">
+                    <h3 className="text-sm font-semibold">{title}</h3>
+                    {description && <p className="text-xs text-muted-foreground">{description}</p>}
+                </div>
+                {action}
+            </div>
+            <div className="space-y-4 p-5">{children}</div>
+        </section>
+    );
+}
+
+function KeywordInput({
+    value,
+    onChange,
+}: {
+    value: string[];
+    onChange: (next: string[]) => void;
+}) {
+    const [draft, setDraft] = useState('');
+
+    const commit = (raw: string) => {
+        const parts = raw
+            .split(',')
+            .map((p) => p.trim())
+            .filter(Boolean);
+        if (parts.length === 0) return;
+        const merged = [...value];
+        parts.forEach((p) => {
+            if (!merged.some((k) => k.toLowerCase() === p.toLowerCase())) merged.push(p);
+        });
+        onChange(merged);
+        setDraft('');
+    };
+
+    return (
+        <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 focus-within:ring-2 focus-within:ring-ring/40">
+            {value.map((kw) => (
+                <span
+                    key={kw}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+                >
+                    {kw}
+                    <button
+                        type="button"
+                        onClick={() => onChange(value.filter((k) => k !== kw))}
+                        className="rounded-sm opacity-70 hover:opacity-100"
+                        aria-label={`Quitar ${kw}`}
+                    >
+                        <X className="size-3" />
+                    </button>
+                </span>
+            ))}
+            <input
+                value={draft}
+                onChange={(e) => {
+                    const v = e.target.value;
+                    if (v.includes(',')) {
+                        commit(v);
+                    } else {
+                        setDraft(v);
+                    }
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commit(draft);
+                    } else if (e.key === 'Backspace' && draft === '' && value.length > 0) {
+                        onChange(value.slice(0, -1));
+                    }
+                }}
+                onBlur={() => commit(draft)}
+                placeholder={value.length === 0 ? 'Escribe una palabra y presiona Enter…' : 'Agregar otra…'}
+                className="min-w-[140px] flex-1 bg-transparent py-0.5 text-sm outline-none placeholder:text-muted-foreground"
+            />
+        </div>
+    );
+}
+
 export default function BotConfigModal({
     open,
     onOpenChange,
-    sucursales,
     tags,
     agents,
     csrfToken,
     onBotStatusChanged,
 }: BotConfigModalProps) {
+    const [section, setSection] = useState<SectionKey>('general');
     const [setting, setSetting] = useState<CrmBotSettingRecord | null>(null);
+    const [savedSnapshot, setSavedSnapshot] = useState<string>('');
     const [rules, setRules] = useState<CrmBotRuleRecord[]>([]);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
 
-    // Form nueva regla
-    const [ruleName, setRuleName] = useState('');
-    const [ruleKeywords, setRuleKeywords] = useState('');
-    const [ruleMatchType, setRuleMatchType] = useState<BotMatchType>('contains');
-    const [ruleActionType, setRuleActionType] = useState<BotActionType>('reply');
-    const [ruleResponse, setRuleResponse] = useState('');
-    const [ruleTagId, setRuleTagId] = useState<string>('none');
-    const [ruleUserId, setRuleUserId] = useState<string>('none');
-    const [rulePriority, setRulePriority] = useState('10');
+    // Reglas
+    const [ruleSearch, setRuleSearch] = useState('');
+    const [ruleFilter, setRuleFilter] = useState<'all' | 'active' | 'inactive'>('all');
+    const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
+    const [ruleForm, setRuleForm] = useState<RuleForm>(EMPTY_RULE_FORM);
+    const [savingRule, setSavingRule] = useState(false);
+    const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
     // Simulador
     const [simPhone, setSimPhone] = useState('');
@@ -107,6 +262,19 @@ export default function BotConfigModal({
     const [simState, setSimState] = useState<string | null>(null);
     const [simMessages, setSimMessages] = useState<SimMessage[]>([]);
     const [simLoading, setSimLoading] = useState(false);
+    const simEndRef = useRef<HTMLDivElement | null>(null);
+    const welcomeRef = useRef<HTMLTextAreaElement | null>(null);
+
+    const isDirty = setting !== null && JSON.stringify(setting) !== savedSnapshot;
+
+    const jsonHeaders = useMemo(
+        () => ({
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-TOKEN': csrfToken,
+        }),
+        [csrfToken],
+    );
 
     const loadConfig = useCallback(async () => {
         setLoading(true);
@@ -117,7 +285,10 @@ export default function BotConfigModal({
             if (res.ok) {
                 const json = await res.json();
                 setSetting(json.setting);
+                setSavedSnapshot(JSON.stringify(json.setting));
                 setRules(json.rules ?? []);
+            } else {
+                toast.error('No se pudo cargar la configuración del Bot');
             }
         } finally {
             setLoading(false);
@@ -130,87 +301,215 @@ export default function BotConfigModal({
         }
     }, [open, loadConfig]);
 
-    const handleSaveConfig = async (e: React.FormEvent) => {
-        e.preventDefault();
+    useEffect(() => {
+        simEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [simMessages.length]);
+
+    const handleOpenChange = (next: boolean) => {
+        if (!next && isDirty && !window.confirm('Tienes cambios sin guardar en la configuración del Bot. ¿Cerrar de todos modos?')) {
+            return;
+        }
+        if (!next) {
+            setConfirmDeleteId(null);
+        }
+        onOpenChange(next);
+    };
+
+    const patchSetting = (patch: Partial<CrmBotSettingRecord>) => {
+        setSetting((prev) => (prev ? { ...prev, ...patch } : prev));
+    };
+
+    const handleSaveConfig = async () => {
         if (!setting) return;
         setSaving(true);
         try {
             const res = await fetch('/admin/crm-inbox/api/bot/config', {
                 method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN': csrfToken,
-                },
+                headers: jsonHeaders,
                 body: JSON.stringify(setting),
             });
             const json = await res.json();
             if (res.ok) {
                 setSetting(json.setting);
+                setSavedSnapshot(JSON.stringify(json.setting));
                 onBotStatusChanged(Boolean(json.setting?.is_enabled));
                 toast.success('Configuración del Bot guardada');
             } else {
-                toast.error(json.message || 'No se pudo guardar la configuración');
+                const firstError = json.errors ? (Object.values(json.errors)[0] as string[])?.[0] : null;
+                toast.error(firstError || json.message || 'No se pudo guardar la configuración');
             }
         } finally {
             setSaving(false);
         }
     };
 
-    const handleCreateRule = async (e: React.FormEvent) => {
-        e.preventDefault();
-        const kws = ruleKeywords
-            .split(',')
-            .map((k) => k.trim())
-            .filter(Boolean);
-        if (!ruleName.trim() || kws.length === 0) return;
+    const handleDiscard = () => {
+        if (!savedSnapshot) return;
+        setSetting(JSON.parse(savedSnapshot));
+    };
 
-        const res = await fetch('/admin/crm-inbox/api/bot/rules', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken,
-            },
-            body: JSON.stringify({
-                name: ruleName.trim(),
-                keywords: kws,
-                match_type: ruleMatchType,
-                action_type: ruleActionType,
-                response_text: ruleResponse.trim() || null,
-                assign_tag_id: ruleTagId === 'none' ? null : Number(ruleTagId),
-                assign_user_id: ruleUserId === 'none' ? null : Number(ruleUserId),
-                priority: Number(rulePriority) || 10,
-                is_active: true,
-            }),
+    // ── Menú ───────────────────────────────────────────────
+    const menuOptions = setting?.menu_options ?? [];
+
+    const updateMenuOption = (idx: number, patch: Partial<CrmBotMenuOption>) => {
+        const copy = [...menuOptions];
+        copy[idx] = { ...copy[idx], ...patch };
+        patchSetting({ menu_options: copy });
+    };
+
+    const moveMenuOption = (idx: number, dir: -1 | 1) => {
+        const target = idx + dir;
+        if (target < 0 || target >= menuOptions.length) return;
+        const copy = [...menuOptions];
+        [copy[idx], copy[target]] = [copy[target], copy[idx]];
+        patchSetting({ menu_options: copy });
+    };
+
+    const addMenuOption = () => {
+        if (menuOptions.length >= MAX_MENU_OPTIONS) return;
+        const usedKeys = new Set(menuOptions.map((o) => o.key));
+        let nextKey = menuOptions.length + 1;
+        while (usedKeys.has(String(nextKey))) nextKey++;
+        patchSetting({
+            menu_options: [...menuOptions, { key: String(nextKey), label: '', action_type: 'reply', response_text: '' }],
         });
-        const json = await res.json();
-        if (res.ok && json.rule) {
-            setRules((prev) => [...prev, json.rule]);
-            setRuleName('');
-            setRuleKeywords('');
-            setRuleResponse('');
-            setRuleTagId('none');
-            setRuleUserId('none');
-            toast.success('Regla creada');
-        } else {
-            toast.error(json.message || 'Error creando regla');
+    };
+
+    const removeMenuOption = (idx: number) => {
+        patchSetting({ menu_options: menuOptions.filter((_, i) => i !== idx) });
+    };
+
+    const insertVariable = (variable: string) => {
+        if (!setting) return;
+        const el = welcomeRef.current;
+        const current = setting.welcome_message ?? '';
+        if (!el) {
+            patchSetting({ welcome_message: current + variable });
+            return;
+        }
+        const start = el.selectionStart ?? current.length;
+        const end = el.selectionEnd ?? current.length;
+        const next = current.slice(0, start) + variable + current.slice(end);
+        patchSetting({ welcome_message: next });
+        requestAnimationFrame(() => {
+            el.focus();
+            el.setSelectionRange(start + variable.length, start + variable.length);
+        });
+    };
+
+    const toggleWorkingDay = (day: number) => {
+        if (!setting) return;
+        const exists = setting.working_days.includes(day);
+        const next = exists
+            ? setting.working_days.filter((d) => d !== day)
+            : [...setting.working_days, day].sort((a, b) => a - b);
+        patchSetting({ working_days: next });
+    };
+
+    // ── Reglas ─────────────────────────────────────────────
+    const filteredRules = useMemo(() => {
+        const term = ruleSearch.trim().toLowerCase();
+        return rules.filter((r) => {
+            if (ruleFilter === 'active' && !r.is_active) return false;
+            if (ruleFilter === 'inactive' && r.is_active) return false;
+            if (!term) return true;
+            return (
+                r.name.toLowerCase().includes(term) ||
+                r.keywords.some((k) => k.toLowerCase().includes(term)) ||
+                (r.response_text ?? '').toLowerCase().includes(term)
+            );
+        });
+    }, [rules, ruleSearch, ruleFilter]);
+
+    const activeRulesCount = rules.filter((r) => r.is_active).length;
+
+    const startNewRule = () => {
+        setEditingRuleId(null);
+        setRuleForm(EMPTY_RULE_FORM);
+    };
+
+    const startEditRule = (rule: CrmBotRuleRecord) => {
+        setEditingRuleId(rule.id);
+        setRuleForm(ruleToForm(rule));
+    };
+
+    const duplicateRule = (rule: CrmBotRuleRecord) => {
+        setEditingRuleId(null);
+        setRuleForm({ ...ruleToForm(rule), name: `${rule.name} (copia)` });
+    };
+
+    const needsResponseText = ruleForm.action_type === 'reply' || ruleForm.action_type === 'handoff_human';
+
+    const handleSubmitRule = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!ruleForm.name.trim()) {
+            toast.error('Ponle un nombre a la regla');
+            return;
+        }
+        if (ruleForm.keywords.length === 0) {
+            toast.error('Agrega al menos una palabra clave');
+            return;
+        }
+        if (ruleForm.action_type === 'reply' && !ruleForm.response_text.trim()) {
+            toast.error('Escribe el texto que responderá el bot');
+            return;
+        }
+
+        const payload = {
+            name: ruleForm.name.trim(),
+            keywords: ruleForm.keywords,
+            match_type: ruleForm.match_type,
+            action_type: ruleForm.action_type,
+            response_text: needsResponseText ? ruleForm.response_text.trim() || null : null,
+            assign_tag_id: ruleForm.assign_tag_id === 'none' ? null : Number(ruleForm.assign_tag_id),
+            assign_user_id: ruleForm.assign_user_id === 'none' ? null : Number(ruleForm.assign_user_id),
+            priority: Math.min(999, Math.max(1, Number(ruleForm.priority) || 10)),
+            is_active: ruleForm.is_active,
+        };
+
+        setSavingRule(true);
+        try {
+            const isEdit = editingRuleId !== null;
+            const res = await fetch(
+                isEdit ? `/admin/crm-inbox/api/bot/rules/${editingRuleId}` : '/admin/crm-inbox/api/bot/rules',
+                {
+                    method: isEdit ? 'PUT' : 'POST',
+                    headers: jsonHeaders,
+                    body: JSON.stringify(payload),
+                },
+            );
+            const json = await res.json();
+            if (res.ok && json.rule) {
+                setRules((prev) => {
+                    const next = isEdit ? prev.map((r) => (r.id === json.rule.id ? json.rule : r)) : [...prev, json.rule];
+                    return [...next].sort((a, b) => a.priority - b.priority || a.id - b.id);
+                });
+                toast.success(isEdit ? 'Regla actualizada' : 'Regla creada');
+                setEditingRuleId(json.rule.id);
+                setRuleForm(ruleToForm(json.rule));
+            } else {
+                const firstError = json.errors ? (Object.values(json.errors)[0] as string[])?.[0] : null;
+                toast.error(firstError || json.message || 'No se pudo guardar la regla');
+            }
+        } finally {
+            setSavingRule(false);
         }
     };
 
     const handleToggleRule = async (rule: CrmBotRuleRecord) => {
         const res = await fetch(`/admin/crm-inbox/api/bot/rules/${rule.id}`, {
             method: 'PUT',
-            headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken,
-            },
+            headers: jsonHeaders,
             body: JSON.stringify({ is_active: !rule.is_active }),
         });
         const json = await res.json();
         if (res.ok && json.rule) {
             setRules((prev) => prev.map((r) => (r.id === rule.id ? json.rule : r)));
+            if (editingRuleId === rule.id) {
+                setRuleForm((f) => ({ ...f, is_active: json.rule.is_active }));
+            }
+        } else {
+            toast.error('No se pudo cambiar el estado de la regla');
         }
     };
 
@@ -221,30 +520,31 @@ export default function BotConfigModal({
         });
         if (res.ok) {
             setRules((prev) => prev.filter((r) => r.id !== id));
+            if (editingRuleId === id) startNewRule();
+            setConfirmDeleteId(null);
             toast.success('Regla eliminada');
+        } else {
+            toast.error('No se pudo eliminar la regla');
         }
     };
 
-    const runSimulation = async (textToTest?: string) => {
+    // ── Simulador ──────────────────────────────────────────
+    const runSimulation = async (textToTest?: string, stateOverride?: string | null) => {
         const msg = (textToTest ?? simInput).trim();
+        const stateToSend = stateOverride !== undefined ? stateOverride : simState;
         if (!msg || simLoading) return;
         setSimLoading(true);
-        const nextId = Date.now();
-        setSimMessages((prev) => [...prev, { id: nextId, from: 'user', text: msg }]);
+        setSimMessages((prev) => [...prev, { id: Date.now(), from: 'user', text: msg }]);
         if (!textToTest) setSimInput('');
 
         try {
             const res = await fetch('/admin/crm-inbox/api/bot/simulate', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN': csrfToken,
-                },
+                headers: jsonHeaders,
                 body: JSON.stringify({
                     message: msg,
                     phone: simPhone.trim() || null,
-                    bot_state: simState,
+                    bot_state: stateToSend,
                 }),
             });
             const json: CrmBotSimulationResult = await res.json();
@@ -269,189 +569,378 @@ export default function BotConfigModal({
                     { id: Date.now() + 1, from: 'note', text: 'El bot no generó respuesta para este mensaje.' },
                 ]);
             }
+        } catch {
+            setSimMessages((prev) => [
+                ...prev,
+                { id: Date.now() + 1, from: 'note', text: 'Error al conectar con el simulador.' },
+            ]);
         } finally {
             setSimLoading(false);
         }
     };
 
-    const toggleWorkingDay = (day: number) => {
-        if (!setting) return;
-        const exists = setting.working_days.includes(day);
-        const next = exists
-            ? setting.working_days.filter((d) => d !== day)
-            : [...setting.working_days, day].sort((a, b) => a - b);
-        setSetting({ ...setting, working_days: next });
+    const testRuleInSimulator = (keyword: string) => {
+        setSection('simulator');
+        setSimState(null);
+        runSimulation(keyword, null);
     };
 
-    const updateMenuOption = (idx: number, field: string, value: string) => {
-        if (!setting) return;
-        const copy = [...(setting.menu_options ?? [])];
-        copy[idx] = { ...copy[idx], [field]: value };
-        setSetting({ ...setting, menu_options: copy });
-    };
+    const simPresets = useMemo(() => {
+        const base = ['hola', ...menuOptions.map((o) => o.key).filter(Boolean)];
+        const ruleKws = rules
+            .filter((r) => r.is_active && r.match_type !== 'regex')
+            .slice(0, 4)
+            .map((r) => r.keywords[0])
+            .filter(Boolean);
+        return Array.from(new Set([...base, ...ruleKws, 'APROBAR']));
+    }, [menuOptions, rules]);
+
+    // ── Navegación ─────────────────────────────────────────
+    const navItems: { key: SectionKey; label: string; icon: React.ElementType; badge?: string }[] = [
+        { key: 'general', label: 'General y bienvenida', icon: Bot },
+        { key: 'menu', label: 'Menú de opciones', icon: ListTree, badge: String(menuOptions.length) },
+        { key: 'hours', label: 'Horario de atención', icon: Clock },
+        { key: 'handoff', label: 'Asesor y anti-spam', icon: Shield },
+        { key: 'rules', label: 'Reglas automáticas', icon: Sparkles, badge: String(rules.length) },
+        { key: 'simulator', label: 'Simulador en vivo', icon: FlaskConical },
+    ];
+
+    const isSettingsSection = section === 'general' || section === 'menu' || section === 'hours' || section === 'handoff';
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
-                <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2">
-                        <Bot className="size-5 text-emerald-500" />
-                        Bot & Automatizaciones CRMInbox
-                    </DialogTitle>
-                    <DialogDescription>
-                        Configura bienvenida, menú interactivo conectado a FixSale, horarios de atención, reglas por palabras clave y simulador en vivo.
-                    </DialogDescription>
-                </DialogHeader>
+        <Dialog open={open} onOpenChange={handleOpenChange}>
+            <DialogContent
+                className="top-0 left-0 flex h-[100dvh] max-h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:max-w-none [&>button:last-child]:top-3.5 [&>button:last-child]:right-4"
+            >
+                {/* Cabecera */}
+                <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 pr-14 sm:px-6 sm:pr-16">
+                    <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                            <Bot className="size-5" />
+                        </div>
+                        <div className="min-w-0">
+                            <DialogTitle className="truncate text-base">Bot y automatizaciones</DialogTitle>
+                            <DialogDescription className="truncate text-xs">
+                                Bienvenida, menú, horarios, reglas por palabra clave y simulador conectado a FixSale.
+                            </DialogDescription>
+                        </div>
+                    </div>
+
+                    {setting && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium">
+                                <span
+                                    className={cn(
+                                        'size-2 rounded-full',
+                                        setting.is_enabled ? 'bg-emerald-500' : 'bg-muted-foreground/40',
+                                    )}
+                                />
+                                {setting.is_enabled ? 'Bot activo' : 'Bot apagado'}
+                                <Switch checked={setting.is_enabled} onCheckedChange={(v) => patchSetting({ is_enabled: v })} />
+                            </label>
+                            {isDirty && (
+                                <>
+                                    <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+                                        Cambios sin guardar
+                                    </Badge>
+                                    <Button type="button" variant="ghost" size="sm" className="h-8 gap-1.5 text-xs" onClick={handleDiscard}>
+                                        <RotateCcw className="size-3.5" />
+                                        Descartar
+                                    </Button>
+                                </>
+                            )}
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="h-8 gap-1.5 text-xs"
+                                disabled={!isDirty || saving}
+                                onClick={handleSaveConfig}
+                            >
+                                {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                                {saving ? 'Guardando…' : 'Guardar configuración'}
+                            </Button>
+                        </div>
+                    )}
+                </header>
 
                 {loading || !setting ? (
-                    <div className="py-8 text-center text-xs text-muted-foreground">
-                        Cargando configuración del Bot...
+                    <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+                        <Loader2 className="size-4 animate-spin" />
+                        Cargando configuración del Bot…
                     </div>
                 ) : (
-                    <Tabs defaultValue="general" className="space-y-4">
-                        <TabsList className="grid w-full grid-cols-3">
-                            <TabsTrigger value="general" className="gap-1.5 text-xs">
-                                <Bot className="size-3.5" />
-                                General & Horarios
-                            </TabsTrigger>
-                            <TabsTrigger value="rules" className="gap-1.5 text-xs">
-                                <Sparkles className="size-3.5" />
-                                Reglas ({rules.length})
-                            </TabsTrigger>
-                            <TabsTrigger value="simulator" className="gap-1.5 text-xs">
-                                <Play className="size-3.5" />
-                                Simulador en Vivo
-                            </TabsTrigger>
-                        </TabsList>
+                    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+                        {/* Navegación lateral */}
+                        <nav className="flex shrink-0 gap-1 overflow-x-auto border-b bg-muted/30 p-2 md:w-60 md:flex-col md:overflow-visible md:border-r md:border-b-0 md:p-3">
+                            {navItems.map((item) => {
+                                const Icon = item.icon;
+                                const active = section === item.key;
+                                return (
+                                    <button
+                                        key={item.key}
+                                        type="button"
+                                        onClick={() => setSection(item.key)}
+                                        className={cn(
+                                            'flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                                            active
+                                                ? 'bg-background font-semibold text-foreground shadow-sm ring-1 ring-border'
+                                                : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                                        )}
+                                    >
+                                        <Icon className={cn('size-4 shrink-0', active && 'text-primary')} />
+                                        <span className="whitespace-nowrap md:flex-1">{item.label}</span>
+                                        {item.badge !== undefined && (
+                                            <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">
+                                                {item.badge}
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                            {isDirty && !isSettingsSection && (
+                                <p className="mt-auto hidden rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 md:block dark:text-amber-300">
+                                    Tienes cambios de configuración sin guardar. Las reglas se guardan al instante.
+                                </p>
+                            )}
+                        </nav>
 
-                        {/* TAB 1: CONFIGURACIÓN GENERAL */}
-                        <TabsContent value="general">
-                            <form onSubmit={handleSaveConfig} className="space-y-4">
-                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 bg-muted/30">
-                                    <div className="space-y-0.5">
-                                        <p className="text-sm font-semibold">Activar Bot Automático en CRMInbox</p>
-                                        <p className="text-xs text-muted-foreground">
-                                            Responde automáticamente cuando entra un mensaje y se pausa solo cuando contesta un asesor.
-                                        </p>
-                                    </div>
-                                    <Switch
-                                        checked={setting.is_enabled}
-                                        onCheckedChange={(v) => setSetting({ ...setting, is_enabled: v })}
-                                    />
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    <div className="space-y-1">
-                                        <Label className="text-xs">Nombre visible del Bot</Label>
-                                        <Input
-                                            value={setting.bot_name}
-                                            onChange={(e) => setSetting({ ...setting, bot_name: e.target.value })}
-                                            className="h-8 text-xs"
-                                        />
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-xs">Cooldown bienvenida (horas)</Label>
-                                        <Input
-                                            type="number"
-                                            min={1}
-                                            value={setting.welcome_cooldown_hours}
-                                            onChange={(e) =>
-                                                setSetting({ ...setting, welcome_cooldown_hours: Number(e.target.value) || 24 })
-                                            }
-                                            className="h-8 text-xs"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between">
-                                        <Label className="text-xs">Mensaje de Bienvenida</Label>
-                                        <span className="text-[10px] text-muted-foreground">
-                                            Variables: {'{{nombre}}'}, {'{{empresa}}'}, {'{{horario}}'}, {'{{direccion}}'}
-                                        </span>
-                                    </div>
-                                    <Textarea
-                                        value={setting.welcome_message}
-                                        onChange={(e) => setSetting({ ...setting, welcome_message: e.target.value })}
-                                        rows={3}
-                                        className="text-xs"
-                                    />
-                                </div>
-
-                                {/* Menú interactivo */}
-                                <div className="rounded-lg border p-3 space-y-2">
-                                    <p className="text-xs font-semibold">Opciones del Menú Interactivo</p>
-                                    <div className="space-y-2">
-                                        {(setting.menu_options ?? []).map((opt, idx) => (
-                                            <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                        {/* Contenido */}
+                        <main className="min-h-0 flex-1 overflow-y-auto bg-muted/10">
+                            {/* GENERAL */}
+                            {section === 'general' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <SectionCard title="Identidad del Bot" description="Cómo se presenta el asistente y cada cuánto vuelve a saludar.">
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Nombre visible del Bot</Label>
                                                 <Input
-                                                    value={opt.key}
-                                                    onChange={(e) => updateMenuOption(idx, 'key', e.target.value)}
-                                                    className="col-span-2 h-8 text-xs text-center font-semibold"
-                                                    placeholder="1"
+                                                    value={setting.bot_name}
+                                                    onChange={(e) => patchSetting({ bot_name: e.target.value })}
                                                 />
-                                                <Input
-                                                    value={opt.label}
-                                                    onChange={(e) => updateMenuOption(idx, 'label', e.target.value)}
-                                                    className="col-span-5 h-8 text-xs"
-                                                    placeholder="Texto de la opción"
-                                                />
-                                                <Select
-                                                    value={opt.action_type}
-                                                    onValueChange={(v) => updateMenuOption(idx, 'action_type', v)}
-                                                >
-                                                    <SelectTrigger className="col-span-5 h-8 text-xs">
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        {Object.entries(ACTION_LABELS).map(([k, lbl]) => (
-                                                            <SelectItem key={k} value={k} className="text-xs">
-                                                                {lbl}
-                                                            </SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
                                             </div>
-                                        ))}
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Repetir bienvenida cada (horas)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    max={720}
+                                                    value={setting.welcome_cooldown_hours}
+                                                    onChange={(e) =>
+                                                        patchSetting({ welcome_cooldown_hours: Number(e.target.value) || 24 })
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+                                    </SectionCard>
+
+                                    <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+                                        <div className="lg:col-span-3">
+                                            <SectionCard title="Mensaje de bienvenida" description="Se envía en el primer mensaje o al escribir “hola” / “menu”.">
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {TEMPLATE_VARIABLES.map((v) => (
+                                                        <button
+                                                            key={v}
+                                                            type="button"
+                                                            onClick={() => insertVariable(v)}
+                                                            className="rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-[11px] hover:bg-muted"
+                                                        >
+                                                            {v}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <Textarea
+                                                    ref={welcomeRef}
+                                                    value={setting.welcome_message}
+                                                    onChange={(e) => patchSetting({ welcome_message: e.target.value })}
+                                                    rows={6}
+                                                    className="text-sm"
+                                                />
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Usa *texto* para negrita y _texto_ para cursiva (formato WhatsApp). El menú se agrega automáticamente debajo.
+                                                </p>
+                                            </SectionCard>
+                                        </div>
+                                        <div className="lg:col-span-2">
+                                            <SectionCard title="Vista previa" description="Así lo verá el cliente en WhatsApp.">
+                                                <div className="rounded-lg bg-[#efeae2] p-3 dark:bg-[#0b141a]">
+                                                    <div className="max-w-[90%] rounded-lg rounded-tl-none bg-white px-3 py-2 text-[13px] whitespace-pre-wrap text-neutral-900 shadow-sm dark:bg-[#202c33] dark:text-neutral-100">
+                                                        {(setting.welcome_message || '')
+                                                            .replaceAll('{{nombre}}', 'María')
+                                                            .replaceAll('{{empresa}}', 'Tu Taller')
+                                                            .replaceAll('{{sucursal}}', 'Sucursal Centro')
+                                                            .replaceAll('{{horario}}', `${setting.working_hours_start} - ${setting.working_hours_end}`)
+                                                            .replaceAll('{{direccion}}', 'Av. Principal')}
+                                                        {menuOptions.length > 0 && '\n\n'}
+                                                        {menuOptions
+                                                            .filter((o) => o.key && o.label)
+                                                            .map((o) => `${o.key}. ${o.label}`)
+                                                            .join('\n')}
+                                                    </div>
+                                                </div>
+                                            </SectionCard>
+                                        </div>
                                     </div>
                                 </div>
+                            )}
 
-                                {/* Horarios laborales y fuera de horario */}
-                                <div className="rounded-lg border p-3 space-y-3">
-                                    <div className="flex items-center justify-between">
-                                        <div>
-                                            <p className="text-xs font-semibold">Respuesta Fuera de Horario</p>
-                                            <p className="text-[11px] text-muted-foreground">
-                                                Avisa cuando escriben fuera de horario (mantiene activo el tracking de reparaciones 24/7).
+                            {/* MENÚ */}
+                            {section === 'menu' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <SectionCard
+                                        title="Opciones del menú"
+                                        description={`El cliente responde con la tecla de la opción. Máximo ${MAX_MENU_OPTIONS} opciones.`}
+                                        action={
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-8 gap-1.5 text-xs"
+                                                disabled={menuOptions.length >= MAX_MENU_OPTIONS}
+                                                onClick={addMenuOption}
+                                            >
+                                                <Plus className="size-3.5" />
+                                                Agregar opción
+                                            </Button>
+                                        }
+                                    >
+                                        {menuOptions.length === 0 ? (
+                                            <p className="py-6 text-center text-sm text-muted-foreground">
+                                                No hay opciones. Agrega al menos una para mostrar el menú.
                                             </p>
-                                        </div>
-                                        <Switch
-                                            checked={setting.off_hours_enabled}
-                                            onCheckedChange={(v) => setSetting({ ...setting, off_hours_enabled: v })}
-                                        />
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Inicio</Label>
-                                            <Input
-                                                type="time"
-                                                value={setting.working_hours_start}
-                                                onChange={(e) => setSetting({ ...setting, working_hours_start: e.target.value })}
-                                                className="h-8 text-xs"
+                                        ) : (
+                                            <div className="space-y-3">
+                                                {menuOptions.map((opt, idx) => (
+                                                    <div key={idx} className="rounded-lg border bg-background p-3">
+                                                        <div className="grid grid-cols-12 items-end gap-3">
+                                                            <div className="col-span-3 space-y-1 sm:col-span-1">
+                                                                <Label className="text-[11px]">Tecla</Label>
+                                                                <Input
+                                                                    value={opt.key}
+                                                                    maxLength={10}
+                                                                    onChange={(e) => updateMenuOption(idx, { key: e.target.value })}
+                                                                    className="text-center font-semibold"
+                                                                />
+                                                            </div>
+                                                            <div className="col-span-9 space-y-1 sm:col-span-5">
+                                                                <Label className="text-[11px]">Texto de la opción</Label>
+                                                                <Input
+                                                                    value={opt.label}
+                                                                    maxLength={120}
+                                                                    onChange={(e) => updateMenuOption(idx, { label: e.target.value })}
+                                                                    placeholder="Ej. Estado de mi reparación"
+                                                                />
+                                                            </div>
+                                                            <div className="col-span-8 space-y-1 sm:col-span-4">
+                                                                <Label className="text-[11px]">Acción</Label>
+                                                                <Select
+                                                                    value={opt.action_type}
+                                                                    onValueChange={(v) => updateMenuOption(idx, { action_type: v as BotActionType })}
+                                                                >
+                                                                    <SelectTrigger>
+                                                                        <SelectValue />
+                                                                    </SelectTrigger>
+                                                                    <SelectContent>
+                                                                        {Object.entries(ACTION_META).map(([k, meta]) => (
+                                                                            <SelectItem key={k} value={k}>
+                                                                                {meta.label}
+                                                                            </SelectItem>
+                                                                        ))}
+                                                                    </SelectContent>
+                                                                </Select>
+                                                            </div>
+                                                            <div className="col-span-4 flex justify-end gap-1 sm:col-span-2">
+                                                                <Button
+                                                                    type="button"
+                                                                    size="icon"
+                                                                    variant="ghost"
+                                                                    className="size-9"
+                                                                    disabled={idx === 0}
+                                                                    onClick={() => moveMenuOption(idx, -1)}
+                                                                    title="Subir"
+                                                                >
+                                                                    <ArrowUp className="size-4" />
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="icon"
+                                                                    variant="ghost"
+                                                                    className="size-9"
+                                                                    disabled={idx === menuOptions.length - 1}
+                                                                    onClick={() => moveMenuOption(idx, 1)}
+                                                                    title="Bajar"
+                                                                >
+                                                                    <ArrowDown className="size-4" />
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="icon"
+                                                                    variant="ghost"
+                                                                    className="size-9 text-destructive hover:text-destructive"
+                                                                    onClick={() => removeMenuOption(idx)}
+                                                                    title="Eliminar opción"
+                                                                >
+                                                                    <Trash2 className="size-4" />
+                                                                </Button>
+                                                            </div>
+                                                        </div>
+                                                        <p className="mt-2 text-[11px] text-muted-foreground">
+                                                            {ACTION_META[opt.action_type]?.hint}
+                                                        </p>
+                                                        {(opt.action_type === 'reply' || opt.action_type === 'handoff_human') && (
+                                                            <Textarea
+                                                                value={opt.response_text ?? ''}
+                                                                onChange={(e) => updateMenuOption(idx, { response_text: e.target.value })}
+                                                                rows={2}
+                                                                className="mt-2 text-sm"
+                                                                placeholder={
+                                                                    opt.action_type === 'reply'
+                                                                        ? 'Texto que responderá el bot al elegir esta opción…'
+                                                                        : 'Mensaje opcional al escalar (si lo dejas vacío se usa el mensaje general)…'
+                                                                }
+                                                            />
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </SectionCard>
+                                </div>
+                            )}
+
+                            {/* HORARIOS */}
+                            {section === 'hours' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <SectionCard
+                                        title="Respuesta fuera de horario"
+                                        description="Avisa cuando escriben fuera de horario. La consulta de reparaciones sigue disponible 24/7."
+                                        action={
+                                            <Switch
+                                                checked={setting.off_hours_enabled}
+                                                onCheckedChange={(v) => patchSetting({ off_hours_enabled: v })}
                                             />
+                                        }
+                                    >
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Hora de apertura</Label>
+                                                <Input
+                                                    type="time"
+                                                    value={setting.working_hours_start}
+                                                    onChange={(e) => patchSetting({ working_hours_start: e.target.value })}
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Hora de cierre</Label>
+                                                <Input
+                                                    type="time"
+                                                    value={setting.working_hours_end}
+                                                    onChange={(e) => patchSetting({ working_hours_end: e.target.value })}
+                                                />
+                                            </div>
                                         </div>
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Fin</Label>
-                                            <Input
-                                                type="time"
-                                                value={setting.working_hours_end}
-                                                onChange={(e) => setSetting({ ...setting, working_hours_end: e.target.value })}
-                                                className="h-8 text-xs"
-                                            />
-                                        </div>
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Días activos</Label>
-                                            <div className="flex gap-1">
+                                        <div className="space-y-1.5">
+                                            <Label className="text-xs">Días de atención</Label>
+                                            <div className="flex flex-wrap gap-1.5">
                                                 {WEEK_DAYS.map((d) => {
                                                     const active = setting.working_days.includes(d.day);
                                                     return (
@@ -460,10 +949,10 @@ export default function BotConfigModal({
                                                             type="button"
                                                             onClick={() => toggleWorkingDay(d.day)}
                                                             className={cn(
-                                                                'h-8 w-7 rounded border text-[11px] font-semibold',
+                                                                'h-9 min-w-14 rounded-lg border px-3 text-xs font-semibold transition-colors',
                                                                 active
-                                                                    ? 'bg-primary text-primary-foreground border-primary'
-                                                                    : 'bg-background text-muted-foreground',
+                                                                    ? 'border-primary bg-primary text-primary-foreground'
+                                                                    : 'bg-background text-muted-foreground hover:bg-muted',
                                                             )}
                                                         >
                                                             {d.label}
@@ -472,355 +961,621 @@ export default function BotConfigModal({
                                                 })}
                                             </div>
                                         </div>
-                                    </div>
-                                    <Textarea
-                                        value={setting.off_hours_message}
-                                        onChange={(e) => setSetting({ ...setting, off_hours_message: e.target.value })}
-                                        rows={2}
-                                        className="text-xs"
-                                        placeholder="Mensaje fuera de horario..."
-                                    />
+                                        <div className="space-y-1.5">
+                                            <Label className="text-xs">Mensaje fuera de horario</Label>
+                                            <Textarea
+                                                value={setting.off_hours_message}
+                                                onChange={(e) => patchSetting({ off_hours_message: e.target.value })}
+                                                rows={4}
+                                                className="text-sm"
+                                                disabled={!setting.off_hours_enabled}
+                                            />
+                                        </div>
+                                    </SectionCard>
                                 </div>
+                            )}
 
-                                {/* Handoff + Anti-Spam */}
-                                <div className="rounded-lg border p-3 space-y-3">
-                                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                                        <Shield className="size-3.5 text-emerald-500" />
-                                        Traspaso a Humano & Escudo Anti-Bucle
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Pausa al responder humano (min)</Label>
-                                            <Input
-                                                type="number"
-                                                min={5}
-                                                value={setting.human_pause_minutes}
-                                                onChange={(e) =>
-                                                    setSetting({ ...setting, human_pause_minutes: Number(e.target.value) || 720 })
-                                                }
-                                                className="h-8 text-xs"
-                                            />
+                            {/* ASESOR Y ANTI-SPAM */}
+                            {section === 'handoff' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <SectionCard title="Traspaso a asesor humano" description="Cuando un asesor responde, el bot se pausa automáticamente en ese chat.">
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Pausa del bot tras respuesta humana (min)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={5}
+                                                    value={setting.human_pause_minutes}
+                                                    onChange={(e) => patchSetting({ human_pause_minutes: Number(e.target.value) || 720 })}
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <Label className="text-xs">Mensaje al escalar con un asesor</Label>
+                                                <Input
+                                                    value={setting.handoff_message}
+                                                    onChange={(e) => patchSetting({ handoff_message: e.target.value })}
+                                                />
+                                            </div>
                                         </div>
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Máx. respuestas Bot / hora</Label>
-                                            <Input
-                                                type="number"
-                                                min={1}
-                                                value={setting.max_bot_replies_per_hour}
-                                                onChange={(e) =>
-                                                    setSetting({ ...setting, max_bot_replies_per_hour: Number(e.target.value) || 12 })
-                                                }
-                                                className="h-8 text-xs"
-                                            />
+                                    </SectionCard>
+
+                                    <SectionCard title="Escudo anti-bucle" description="Evita que el bot responda demasiado seguido al mismo cliente.">
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Máximo de respuestas del bot por hora</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    value={setting.max_bot_replies_per_hour}
+                                                    onChange={(e) => patchSetting({ max_bot_replies_per_hour: Number(e.target.value) || 12 })}
+                                                />
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Espera mínima entre respuestas (seg)</Label>
+                                                <Input
+                                                    type="number"
+                                                    min={0}
+                                                    value={setting.reply_cooldown_seconds}
+                                                    onChange={(e) => patchSetting({ reply_cooldown_seconds: Number(e.target.value) || 0 })}
+                                                />
+                                            </div>
                                         </div>
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px]">Cooldown entre respuestas (seg)</Label>
-                                            <Input
-                                                type="number"
-                                                min={0}
-                                                value={setting.reply_cooldown_seconds}
-                                                onChange={(e) =>
-                                                    setSetting({ ...setting, reply_cooldown_seconds: Number(e.target.value) || 3 })
-                                                }
-                                                className="h-8 text-xs"
-                                            />
-                                        </div>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Mensaje al escalar con asesor</Label>
-                                        <Input
-                                            value={setting.handoff_message}
-                                            onChange={(e) => setSetting({ ...setting, handoff_message: e.target.value })}
-                                            className="h-8 text-xs"
-                                        />
-                                    </div>
-                                    <div className="space-y-1">
-                                        <div className="flex items-center justify-between">
-                                            <Label className="text-[11px]">Mensaje Fallback (cuando no entiende)</Label>
+                                    </SectionCard>
+
+                                    <SectionCard
+                                        title="Respuesta cuando no entiende"
+                                        description="Se envía si ningún menú ni regla coincide con el mensaje."
+                                        action={
                                             <Switch
                                                 checked={setting.fallback_enabled}
-                                                onCheckedChange={(v) => setSetting({ ...setting, fallback_enabled: v })}
+                                                onCheckedChange={(v) => patchSetting({ fallback_enabled: v })}
                                             />
-                                        </div>
-                                        <Input
+                                        }
+                                    >
+                                        <Textarea
                                             value={setting.fallback_message}
-                                            onChange={(e) => setSetting({ ...setting, fallback_message: e.target.value })}
-                                            className="h-8 text-xs"
+                                            onChange={(e) => patchSetting({ fallback_message: e.target.value })}
+                                            rows={3}
+                                            className="text-sm"
+                                            disabled={!setting.fallback_enabled}
                                         />
-                                    </div>
+                                    </SectionCard>
                                 </div>
+                            )}
 
-                                <div className="flex justify-end">
-                                    <Button type="submit" disabled={saving} className="gap-1.5 text-xs">
-                                        <Save className="size-3.5" />
-                                        {saving ? 'Guardando...' : 'Guardar Configuración'}
-                                    </Button>
-                                </div>
-                            </form>
-                        </TabsContent>
-
-                        {/* TAB 2: REGLAS POR PALABRAS CLAVE */}
-                        <TabsContent value="rules" className="space-y-4">
-                            <form onSubmit={handleCreateRule} className="rounded-lg border p-3 space-y-3">
-                                <p className="text-xs font-semibold">Nueva Regla de Respuesta Automática</p>
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Nombre</Label>
-                                        <Input
-                                            value={ruleName}
-                                            onChange={(e) => setRuleName(e.target.value)}
-                                            placeholder="Ej. Garantía de reparaciones"
-                                            className="h-8 text-xs"
-                                        />
-                                    </div>
-                                    <div className="space-y-1 sm:col-span-2">
-                                        <Label className="text-[11px]">Palabras clave (separadas por coma)</Label>
-                                        <Input
-                                            value={ruleKeywords}
-                                            onChange={(e) => setRuleKeywords(e.target.value)}
-                                            placeholder="garantia, reclamo, fallo, cubre"
-                                            className="h-8 text-xs"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Coincidencia</Label>
-                                        <Select value={ruleMatchType} onValueChange={(v) => setRuleMatchType(v as BotMatchType)}>
-                                            <SelectTrigger className="h-8 text-xs">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {Object.entries(MATCH_LABELS).map(([k, lbl]) => (
-                                                    <SelectItem key={k} value={k} className="text-xs">
-                                                        {lbl}
-                                                    </SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Acción</Label>
-                                        <Select value={ruleActionType} onValueChange={(v) => setRuleActionType(v as BotActionType)}>
-                                            <SelectTrigger className="h-8 text-xs">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {Object.entries(ACTION_LABELS).map(([k, lbl]) => (
-                                                    <SelectItem key={k} value={k} className="text-xs">
-                                                        {lbl}
-                                                    </SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Etiqueta automática</Label>
-                                        <Select value={ruleTagId} onValueChange={setRuleTagId}>
-                                            <SelectTrigger className="h-8 text-xs">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="none">Ninguna</SelectItem>
-                                                {tags.map((t) => (
-                                                    <SelectItem key={t.id} value={String(t.id)} className="text-xs">
-                                                        {t.name}
-                                                    </SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-[11px]">Asignar agente / Prioridad</Label>
-                                        <div className="flex gap-1">
-                                            <Select value={ruleUserId} onValueChange={setRuleUserId}>
-                                                <SelectTrigger className="h-8 text-xs flex-1">
-                                                    <SelectValue placeholder="Agente" />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="none">Sin asignar</SelectItem>
-                                                    {agents.map((a) => (
-                                                        <SelectItem key={a.id} value={String(a.id)} className="text-xs">
-                                                            {a.name}
-                                                        </SelectItem>
-                                                    ))}
-                                                </SelectContent>
-                                            </Select>
-                                            <Input
-                                                type="number"
-                                                value={rulePriority}
-                                                onChange={(e) => setRulePriority(e.target.value)}
-                                                className="h-8 w-14 text-xs text-center"
-                                                title="Prioridad (menor = primero)"
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {(ruleActionType === 'reply' || ruleActionType === 'handoff_human') && (
-                                    <Textarea
-                                        value={ruleResponse}
-                                        onChange={(e) => setRuleResponse(e.target.value)}
-                                        rows={2}
-                                        placeholder="Texto de respuesta automática..."
-                                        className="text-xs"
-                                    />
-                                )}
-
-                                <Button type="submit" size="sm" className="gap-1.5 text-xs">
-                                    <Plus className="size-3.5" />
-                                    Agregar Regla
-                                </Button>
-                            </form>
-
-                            <div className="space-y-2">
-                                {rules.length === 0 ? (
-                                    <p className="text-center text-xs text-muted-foreground py-4">
-                                        No hay reglas personalizadas todavía. El menú y consultas a FixSale funcionan automáticamente.
-                                    </p>
-                                ) : (
-                                    rules.map((r) => (
-                                        <div
-                                            key={r.id}
-                                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs"
-                                        >
-                                            <div className="space-y-1 min-w-0 flex-1">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span className="font-semibold">{r.name}</span>
-                                                    <Badge variant="outline" className="text-[10px]">
-                                                        {MATCH_LABELS[r.match_type]}
-                                                    </Badge>
-                                                    <Badge variant="secondary" className="text-[10px]">
-                                                        {ACTION_LABELS[r.action_type]}
-                                                    </Badge>
-                                                    {r.tag && (
-                                                        <span
-                                                            className="rounded px-1.5 py-0.5 text-[10px] text-white"
-                                                            style={{ backgroundColor: r.tag.color }}
-                                                        >
-                                                            {r.tag.name}
-                                                        </span>
-                                                    )}
-                                                    <span className="text-[10px] text-muted-foreground">
-                                                        {r.hits_count} usos · prio {r.priority}
-                                                    </span>
+                            {/* REGLAS */}
+                            {section === 'rules' && (
+                                <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_480px]">
+                                    {/* Lista */}
+                                    <div className="flex min-h-0 flex-col border-b lg:border-r lg:border-b-0">
+                                        <div className="space-y-3 border-b bg-card px-4 py-3 sm:px-6">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div>
+                                                    <h3 className="text-sm font-semibold">Reglas por palabra clave</h3>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        {activeRulesCount} activas de {rules.length}. Se evalúan por prioridad (menor número primero).
+                                                    </p>
                                                 </div>
-                                                <p className="text-[11px] text-muted-foreground">
-                                                    Claves: {r.keywords.join(', ')}
-                                                </p>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <Switch
-                                                    checked={r.is_active}
-                                                    onCheckedChange={() => handleToggleRule(r)}
-                                                />
-                                                <Button
-                                                    size="sm"
-                                                    variant="ghost"
-                                                    className="h-7 text-destructive"
-                                                    onClick={() => handleDeleteRule(r.id)}
-                                                >
-                                                    <Trash2 className="size-3.5" />
+                                                <Button type="button" size="sm" className="h-8 gap-1.5 text-xs" onClick={startNewRule}>
+                                                    <Plus className="size-3.5" />
+                                                    Nueva regla
                                                 </Button>
                                             </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <div className="relative min-w-[200px] flex-1">
+                                                    <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                                                    <Input
+                                                        value={ruleSearch}
+                                                        onChange={(e) => setRuleSearch(e.target.value)}
+                                                        placeholder="Buscar por nombre, palabra o respuesta…"
+                                                        className="pl-8"
+                                                    />
+                                                </div>
+                                                <div className="inline-flex rounded-lg bg-muted p-0.5">
+                                                    {(
+                                                        [
+                                                            ['all', 'Todas'],
+                                                            ['active', 'Activas'],
+                                                            ['inactive', 'Inactivas'],
+                                                        ] as const
+                                                    ).map(([key, label]) => (
+                                                        <button
+                                                            key={key}
+                                                            type="button"
+                                                            onClick={() => setRuleFilter(key)}
+                                                            className={cn(
+                                                                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                                                                ruleFilter === key
+                                                                    ? 'bg-background text-foreground shadow-sm'
+                                                                    : 'text-muted-foreground',
+                                                            )}
+                                                        >
+                                                            {label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
                                         </div>
-                                    ))
-                                )}
-                            </div>
-                        </TabsContent>
 
-                        {/* TAB 3: SIMULADOR EN VIVO */}
-                        <TabsContent value="simulator" className="space-y-3">
-                            <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 bg-muted/30">
-                                <Label className="text-xs shrink-0">Teléfono de prueba (opcional):</Label>
-                                <Input
-                                    value={simPhone}
-                                    onChange={(e) => setSimPhone(e.target.value)}
-                                    placeholder="Ej. 584123334455 (para probar órdenes reales)"
-                                    className="h-8 text-xs flex-1 min-w-[200px]"
-                                />
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 text-xs"
-                                    onClick={() => {
-                                        setSimMessages([]);
-                                        setSimState(null);
-                                    }}
-                                >
-                                    Limpiar chat
-                                </Button>
-                            </div>
-
-                            <div className="flex flex-wrap gap-1.5">
-                                {['hola', '1', '2', '3', '4', '5'].map((preset) => (
-                                    <Button
-                                        key={preset}
-                                        type="button"
-                                        size="sm"
-                                        variant="secondary"
-                                        className="h-7 text-xs"
-                                        onClick={() => runSimulation(preset)}
-                                    >
-                                        Probar &ldquo;{preset}&rdquo;
-                                    </Button>
-                                ))}
-                            </div>
-
-                            <div className="h-64 overflow-y-auto rounded-lg border bg-muted/20 p-3 space-y-2">
-                                {simMessages.length === 0 ? (
-                                    <p className="text-center text-xs text-muted-foreground py-12">
-                                        Escribe un mensaje abajo para simular cómo responderá tu Bot (no envía nada por WhatsApp).
-                                    </p>
-                                ) : (
-                                    simMessages.map((m) => (
-                                        <div
-                                            key={m.id}
-                                            className={cn(
-                                                'rounded-lg px-3 py-2 text-xs max-w-[85%] whitespace-pre-wrap',
-                                                m.from === 'user'
-                                                    ? 'ml-auto bg-primary text-primary-foreground'
-                                                    : m.from === 'note'
-                                                      ? 'mx-auto bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30'
-                                                      : 'mr-auto bg-card border',
+                                        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4 sm:px-6">
+                                            {filteredRules.length === 0 ? (
+                                                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+                                                    <Sparkles className="size-8 text-muted-foreground/50" />
+                                                    <p className="text-sm font-medium">
+                                                        {rules.length === 0 ? 'Aún no tienes reglas personalizadas' : 'Ninguna regla coincide con la búsqueda'}
+                                                    </p>
+                                                    <p className="max-w-sm text-xs text-muted-foreground">
+                                                        {rules.length === 0
+                                                            ? 'El menú y las consultas a FixSale ya funcionan solas. Crea reglas para responder preguntas frecuentes como garantía, formas de pago o delivery.'
+                                                            : 'Prueba con otro término o cambia el filtro.'}
+                                                    </p>
+                                                </div>
+                                            ) : (
+                                                filteredRules.map((r) => {
+                                                    const isEditing = editingRuleId === r.id;
+                                                    return (
+                                                        <div
+                                                            key={r.id}
+                                                            className={cn(
+                                                                'group rounded-lg border bg-card p-3 transition-colors',
+                                                                isEditing ? 'border-primary ring-1 ring-primary/30' : 'hover:border-foreground/20',
+                                                                !r.is_active && 'opacity-60',
+                                                            )}
+                                                        >
+                                                            <div className="flex items-start gap-3">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => startEditRule(r)}
+                                                                    className="min-w-0 flex-1 space-y-1.5 text-left"
+                                                                >
+                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                                                            #{r.priority}
+                                                                        </span>
+                                                                        <span className="text-sm font-semibold">{r.name}</span>
+                                                                        {r.tag && (
+                                                                            <span
+                                                                                className="rounded px-1.5 py-0.5 text-[10px] text-white"
+                                                                                style={{ backgroundColor: r.tag.color }}
+                                                                            >
+                                                                                {r.tag.name}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="flex flex-wrap items-center gap-1">
+                                                                        <Badge variant="outline" className="text-[10px]">
+                                                                            {MATCH_META[r.match_type]?.label}
+                                                                        </Badge>
+                                                                        {r.keywords.slice(0, 6).map((k) => (
+                                                                            <span
+                                                                                key={k}
+                                                                                className="rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary"
+                                                                            >
+                                                                                {k}
+                                                                            </span>
+                                                                        ))}
+                                                                        {r.keywords.length > 6 && (
+                                                                            <span className="text-[11px] text-muted-foreground">
+                                                                                +{r.keywords.length - 6}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    <p className="line-clamp-1 text-xs text-muted-foreground">
+                                                                        <span className="font-medium text-foreground/80">
+                                                                            {ACTION_META[r.action_type]?.label}
+                                                                        </span>
+                                                                        {r.response_text ? ` — ${r.response_text}` : ''}
+                                                                    </p>
+                                                                    <p className="text-[10px] text-muted-foreground">
+                                                                        {r.hits_count} usos
+                                                                        {r.assigned_user ? ` · asigna a ${r.assigned_user.name}` : ''}
+                                                                    </p>
+                                                                </button>
+                                                                <div className="flex shrink-0 flex-col items-end gap-2">
+                                                                    <Switch checked={r.is_active} onCheckedChange={() => handleToggleRule(r)} />
+                                                                    {confirmDeleteId === r.id ? (
+                                                                        <div className="flex items-center gap-1">
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="sm"
+                                                                                variant="destructive"
+                                                                                className="h-7 px-2 text-[11px]"
+                                                                                onClick={() => handleDeleteRule(r.id)}
+                                                                            >
+                                                                                Eliminar
+                                                                            </Button>
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="sm"
+                                                                                variant="ghost"
+                                                                                className="h-7 px-2 text-[11px]"
+                                                                                onClick={() => setConfirmDeleteId(null)}
+                                                                            >
+                                                                                No
+                                                                            </Button>
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className="flex items-center gap-0.5 opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100">
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="size-7"
+                                                                                title="Probar en simulador"
+                                                                                onClick={() => testRuleInSimulator(r.keywords[0] ?? r.name)}
+                                                                            >
+                                                                                <Play className="size-3.5" />
+                                                                            </Button>
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="size-7"
+                                                                                title="Editar"
+                                                                                onClick={() => startEditRule(r)}
+                                                                            >
+                                                                                <Pencil className="size-3.5" />
+                                                                            </Button>
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="size-7"
+                                                                                title="Duplicar"
+                                                                                onClick={() => duplicateRule(r)}
+                                                                            >
+                                                                                <Copy className="size-3.5" />
+                                                                            </Button>
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="icon"
+                                                                                variant="ghost"
+                                                                                className="size-7 text-destructive hover:text-destructive"
+                                                                                title="Eliminar"
+                                                                                onClick={() => setConfirmDeleteId(r.id)}
+                                                                            >
+                                                                                <Trash2 className="size-3.5" />
+                                                                            </Button>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })
                                             )}
+                                        </div>
+                                    </div>
+
+                                    {/* Formulario */}
+                                    <form onSubmit={handleSubmitRule} className="flex min-h-0 flex-col bg-card">
+                                        <div className="flex items-center justify-between gap-2 border-b px-5 py-3">
+                                            <div>
+                                                <h3 className="text-sm font-semibold">
+                                                    {editingRuleId !== null ? 'Editar regla' : 'Nueva regla'}
+                                                </h3>
+                                                <p className="text-xs text-muted-foreground">
+                                                    {editingRuleId !== null
+                                                        ? 'Los cambios se aplican al guardar la regla.'
+                                                        : 'Define cuándo se dispara y qué hace el bot.'}
+                                                </p>
+                                            </div>
+                                            {editingRuleId !== null && (
+                                                <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" onClick={startNewRule}>
+                                                    Cancelar
+                                                </Button>
+                                            )}
+                                        </div>
+
+                                        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs">Nombre de la regla</Label>
+                                                <Input
+                                                    value={ruleForm.name}
+                                                    maxLength={120}
+                                                    onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
+                                                    placeholder="Ej. Garantía de reparaciones"
+                                                />
+                                            </div>
+
+                                            <div className="space-y-2 rounded-lg border p-3">
+                                                <p className="flex items-center gap-1.5 text-xs font-semibold">
+                                                    <span className="flex size-5 items-center justify-center rounded-full bg-primary/15 text-[10px] text-primary">1</span>
+                                                    Cuando el cliente escriba…
+                                                </p>
+                                                <KeywordInput
+                                                    value={ruleForm.keywords}
+                                                    onChange={(keywords) => setRuleForm({ ...ruleForm, keywords })}
+                                                />
+                                                <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-0.5">
+                                                    {(Object.keys(MATCH_META) as BotMatchType[]).map((mt) => (
+                                                        <button
+                                                            key={mt}
+                                                            type="button"
+                                                            onClick={() => setRuleForm({ ...ruleForm, match_type: mt })}
+                                                            className={cn(
+                                                                'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                                                                ruleForm.match_type === mt
+                                                                    ? 'bg-background text-foreground shadow-sm'
+                                                                    : 'text-muted-foreground hover:text-foreground',
+                                                            )}
+                                                        >
+                                                            {MATCH_META[mt].label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <p className="text-[11px] text-muted-foreground">{MATCH_META[ruleForm.match_type].hint}</p>
+                                            </div>
+
+                                            <div className="space-y-2 rounded-lg border p-3">
+                                                <p className="flex items-center gap-1.5 text-xs font-semibold">
+                                                    <span className="flex size-5 items-center justify-center rounded-full bg-primary/15 text-[10px] text-primary">2</span>
+                                                    …el bot debe
+                                                </p>
+                                                <Select
+                                                    value={ruleForm.action_type}
+                                                    onValueChange={(v) => setRuleForm({ ...ruleForm, action_type: v as BotActionType })}
+                                                >
+                                                    <SelectTrigger>
+                                                        <SelectValue />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        {Object.entries(ACTION_META).map(([k, meta]) => (
+                                                            <SelectItem key={k} value={k}>
+                                                                {meta.label}
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
+                                                <p className="text-[11px] text-muted-foreground">{ACTION_META[ruleForm.action_type].hint}</p>
+                                                {needsResponseText && (
+                                                    <div className="space-y-1.5 pt-1">
+                                                        <Label className="text-xs">
+                                                            {ruleForm.action_type === 'reply' ? 'Texto de respuesta' : 'Mensaje al escalar (opcional)'}
+                                                        </Label>
+                                                        <Textarea
+                                                            value={ruleForm.response_text}
+                                                            onChange={(e) => setRuleForm({ ...ruleForm, response_text: e.target.value })}
+                                                            rows={5}
+                                                            maxLength={4000}
+                                                            placeholder="Hola {{nombre}}, todas nuestras reparaciones tienen 90 días de garantía…"
+                                                            className="text-sm"
+                                                        />
+                                                        <p className="text-right text-[10px] text-muted-foreground">
+                                                            {ruleForm.response_text.length}/4000 · admite {'{{nombre}}'}, {'{{empresa}}'}, {'{{sucursal}}'}
+                                                        </p>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="space-y-3 rounded-lg border p-3">
+                                                <p className="flex items-center gap-1.5 text-xs font-semibold">
+                                                    <span className="flex size-5 items-center justify-center rounded-full bg-primary/15 text-[10px] text-primary">3</span>
+                                                    Organización (opcional)
+                                                </p>
+                                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                                    <div className="space-y-1.5">
+                                                        <Label className="text-[11px]">Etiquetar conversación</Label>
+                                                        <Select
+                                                            value={ruleForm.assign_tag_id}
+                                                            onValueChange={(v) => setRuleForm({ ...ruleForm, assign_tag_id: v })}
+                                                        >
+                                                            <SelectTrigger>
+                                                                <SelectValue />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                <SelectItem value="none">Sin etiqueta</SelectItem>
+                                                                {tags.map((t) => (
+                                                                    <SelectItem key={t.id} value={String(t.id)}>
+                                                                        {t.name}
+                                                                    </SelectItem>
+                                                                ))}
+                                                            </SelectContent>
+                                                        </Select>
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label className="text-[11px]">Asignar a agente</Label>
+                                                        <Select
+                                                            value={ruleForm.assign_user_id}
+                                                            onValueChange={(v) => setRuleForm({ ...ruleForm, assign_user_id: v })}
+                                                        >
+                                                            <SelectTrigger>
+                                                                <SelectValue />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                <SelectItem value="none">Sin asignar</SelectItem>
+                                                                {agents.map((a) => (
+                                                                    <SelectItem key={a.id} value={String(a.id)}>
+                                                                        {a.name}
+                                                                    </SelectItem>
+                                                                ))}
+                                                            </SelectContent>
+                                                        </Select>
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label className="text-[11px]">Prioridad (1 = primero)</Label>
+                                                        <Input
+                                                            type="number"
+                                                            min={1}
+                                                            max={999}
+                                                            value={ruleForm.priority}
+                                                            onChange={(e) => setRuleForm({ ...ruleForm, priority: e.target.value })}
+                                                        />
+                                                    </div>
+                                                    <div className="flex items-end">
+                                                        <label className="flex h-9 w-full items-center justify-between rounded-md border px-3 text-xs font-medium">
+                                                            Regla activa
+                                                            <Switch
+                                                                checked={ruleForm.is_active}
+                                                                onCheckedChange={(v) => setRuleForm({ ...ruleForm, is_active: v })}
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex items-center justify-between gap-2 border-t bg-muted/30 px-5 py-3">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="gap-1.5 text-xs"
+                                                disabled={ruleForm.keywords.length === 0}
+                                                onClick={() => testRuleInSimulator(ruleForm.keywords[0])}
+                                                title={editingRuleId === null ? 'Guarda la regla primero para que el simulador la use' : undefined}
+                                            >
+                                                <Play className="size-3.5" />
+                                                Probar
+                                            </Button>
+                                            <Button type="submit" size="sm" className="gap-1.5 text-xs" disabled={savingRule}>
+                                                {savingRule ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                                                {editingRuleId !== null ? 'Guardar cambios' : 'Crear regla'}
+                                            </Button>
+                                        </div>
+                                    </form>
+                                </div>
+                            )}
+
+                            {/* SIMULADOR */}
+                            {section === 'simulator' && (
+                                <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)]">
+                                    <aside className="space-y-4 border-b bg-card p-5 lg:border-r lg:border-b-0">
+                                        <div>
+                                            <h3 className="text-sm font-semibold">Simulador en vivo</h3>
+                                            <p className="text-xs text-muted-foreground">
+                                                Prueba cómo responde el bot con la configuración guardada. No envía nada por WhatsApp ni modifica datos.
+                                            </p>
+                                        </div>
+                                        {isDirty && (
+                                            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                                                Tienes cambios sin guardar: el simulador usa la última configuración guardada.
+                                            </p>
+                                        )}
+                                        <div className="space-y-1.5">
+                                            <Label className="text-xs">Teléfono del cliente (opcional)</Label>
+                                            <Input
+                                                value={simPhone}
+                                                onChange={(e) => setSimPhone(e.target.value)}
+                                                placeholder="Ej. 584123334455"
+                                            />
+                                            <p className="text-[11px] text-muted-foreground">
+                                                Usa un teléfono real para probar órdenes y presupuestos existentes.
+                                            </p>
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            <Label className="text-xs">Mensajes rápidos</Label>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {simPresets.map((preset) => (
+                                                    <Button
+                                                        key={preset}
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        className="h-7 text-xs"
+                                                        disabled={simLoading}
+                                                        onClick={() => runSimulation(preset)}
+                                                    >
+                                                        {preset}
+                                                    </Button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
+                                            <span className="text-muted-foreground">Estado del flujo</span>
+                                            <Badge variant={simState ? 'default' : 'outline'} className="font-mono text-[10px]">
+                                                {simState ?? 'inicio'}
+                                            </Badge>
+                                        </div>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="w-full gap-1.5 text-xs"
+                                            onClick={() => {
+                                                setSimMessages([]);
+                                                setSimState(null);
+                                            }}
                                         >
-                                            <p>{m.text}</p>
-                                            {m.meta && (
-                                                <p className="mt-1 text-[10px] opacity-70">{m.meta}</p>
-                                            )}
-                                        </div>
-                                    ))
-                                )}
-                            </div>
+                                            <RotateCcw className="size-3.5" />
+                                            Reiniciar conversación
+                                        </Button>
+                                    </aside>
 
-                            <div className="flex gap-2">
-                                <Input
-                                    value={simInput}
-                                    onChange={(e) => setSimInput(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                            e.preventDefault();
-                                            runSimulation();
-                                        }
-                                    }}
-                                    placeholder="Simula un mensaje del cliente..."
-                                    className="h-9 text-xs"
-                                />
-                                <Button
-                                    type="button"
-                                    onClick={() => runSimulation()}
-                                    disabled={simLoading || !simInput.trim()}
-                                    className="gap-1.5 text-xs"
-                                >
-                                    <Send className="size-3.5" />
-                                    Probar
-                                </Button>
-                            </div>
-                        </TabsContent>
-                    </Tabs>
+                                    <div className="flex min-h-[420px] flex-col bg-[#efeae2] dark:bg-[#0b141a]">
+                                        <div className="flex items-center gap-2.5 bg-[#008069] px-4 py-2.5 text-white dark:bg-[#202c33]">
+                                            <div className="flex size-8 items-center justify-center rounded-full bg-white/20">
+                                                <Bot className="size-4" />
+                                            </div>
+                                            <div className="leading-tight">
+                                                <p className="text-sm font-semibold">{setting.bot_name || 'Asistente'}</p>
+                                                <p className="text-[11px] opacity-80">{simLoading ? 'escribiendo…' : 'en línea'}</p>
+                                            </div>
+                                        </div>
+
+                                        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4 sm:px-8">
+                                            {simMessages.length === 0 ? (
+                                                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                                                    <MessageSquareText className="size-8 text-neutral-500/60" />
+                                                    <p className="max-w-xs text-xs text-neutral-600 dark:text-neutral-400">
+                                                        Escribe un mensaje como si fueras el cliente o usa un mensaje rápido de la izquierda.
+                                                    </p>
+                                                </div>
+                                            ) : (
+                                                simMessages.map((m) =>
+                                                    m.from === 'note' ? (
+                                                        <div key={m.id} className="flex justify-center">
+                                                            <p className="max-w-md rounded-lg bg-amber-100 px-3 py-1.5 text-center text-[11px] whitespace-pre-wrap text-amber-900 shadow-sm dark:bg-amber-900/40 dark:text-amber-100">
+                                                                {m.text}
+                                                            </p>
+                                                        </div>
+                                                    ) : (
+                                                        <div key={m.id} className={cn('flex', m.from === 'user' ? 'justify-end' : 'justify-start')}>
+                                                            <div
+                                                                className={cn(
+                                                                    'max-w-[75%] rounded-lg px-3 py-2 text-[13px] whitespace-pre-wrap shadow-sm',
+                                                                    m.from === 'user'
+                                                                        ? 'rounded-tr-none bg-[#d9fdd3] text-neutral-900 dark:bg-[#005c4b] dark:text-neutral-100'
+                                                                        : 'rounded-tl-none bg-white text-neutral-900 dark:bg-[#202c33] dark:text-neutral-100',
+                                                                )}
+                                                            >
+                                                                {m.text}
+                                                                {m.meta && <p className="mt-1 text-[10px] opacity-60">{m.meta}</p>}
+                                                            </div>
+                                                        </div>
+                                                    ),
+                                                )
+                                            )}
+                                            <div ref={simEndRef} />
+                                        </div>
+
+                                        <form
+                                            className="flex items-center gap-2 bg-[#f0f2f5] px-3 py-2.5 dark:bg-[#202c33]"
+                                            onSubmit={(e) => {
+                                                e.preventDefault();
+                                                runSimulation();
+                                            }}
+                                        >
+                                            <Input
+                                                value={simInput}
+                                                onChange={(e) => setSimInput(e.target.value)}
+                                                placeholder="Escribe un mensaje del cliente…"
+                                                className="rounded-full border-0 bg-white dark:bg-[#2a3942]"
+                                            />
+                                            <Button
+                                                type="submit"
+                                                size="icon"
+                                                className="shrink-0 rounded-full bg-[#008069] hover:bg-[#006e5a]"
+                                                disabled={simLoading || !simInput.trim()}
+                                            >
+                                                {simLoading ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                                            </Button>
+                                        </form>
+                                    </div>
+                                </div>
+                            )}
+                        </main>
+                    </div>
                 )}
             </DialogContent>
         </Dialog>
