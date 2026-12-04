@@ -564,6 +564,23 @@ export default function CrmInboxIndex({
             },
         );
 
+        channel.listen(
+            '.message.updated',
+            (payload: { conversation_id?: number; message?: CrmMessage }) => {
+                const updated = payload.message;
+
+                if (
+                    updated &&
+                    payload.conversation_id &&
+                    selectedConversationIdRef.current === payload.conversation_id
+                ) {
+                    setMessages((prev) =>
+                        prev.map((m) => (m.id === updated.id ? updated : m)),
+                    );
+                }
+            },
+        );
+
         channel.listen('.conversation.updated', (payload: { conversation?: CrmConversation }) => {
             const updated = payload.conversation;
 
@@ -947,9 +964,148 @@ export default function CrmInboxIndex({
 
         if (res.ok && json.conversation) {
             setSelectedConversation(json.conversation);
+            fetchMessages(selectedConversation.id, true);
             fetchConversations(true);
             toast.success('Conversación actualizada');
         }
+    };
+
+    const handleBulkUpdate = async (payload: {
+        conversation_ids: number[];
+        action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
+        assigned_user_id?: number | null;
+        status?: ConversationStatus;
+        tag_id?: number;
+    }): Promise<boolean> => {
+        const res = await fetch('/admin/crm-inbox/api/conversations/bulk-update', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo completar la acción en lote');
+
+            return false;
+        }
+
+        await fetchConversations(true);
+
+        if (
+            selectedConversation?.id &&
+            payload.conversation_ids.includes(selectedConversation.id)
+        ) {
+            fetchMessages(selectedConversation.id, false);
+        }
+
+        toast.success(`Se actualizaron ${json.updated_count ?? payload.conversation_ids.length} conversaciones`);
+
+        return true;
+    };
+
+    const handleReactToMessage = async (messageId: number, emoji: string) => {
+        const res = await fetch(`/admin/crm-inbox/api/messages/${messageId}/react`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+            body: JSON.stringify({ emoji }),
+        });
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo aplicar la reacción');
+
+            return;
+        }
+
+        if (json.message) {
+            setMessages((prev) =>
+                prev.map((m) => (m.id === json.message.id ? json.message : m)),
+            );
+        }
+    };
+
+    const handleForwardMessage = async (
+        messageId: number,
+        target: { targetConversationId?: number; phone?: string; sucursalId?: number | null },
+    ): Promise<boolean> => {
+        const res = await fetch(`/admin/crm-inbox/api/messages/${messageId}/forward`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+            body: JSON.stringify({
+                target_conversation_id: target.targetConversationId ?? null,
+                phone: target.phone ?? null,
+                sucursal_id: target.sucursalId ?? null,
+            }),
+        });
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo reenviar el mensaje');
+
+            return false;
+        }
+
+        fetchConversations(true);
+        toast.success('Mensaje reenviado correctamente');
+
+        return true;
+    };
+
+    const handleSendLocation = async (targetSucursalId?: number | null): Promise<boolean> => {
+        if (!selectedConversation) {
+            return false;
+        }
+
+        const res = await fetch(
+            `/admin/crm-inbox/api/conversations/${selectedConversation.id}/send-location`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({
+                    sucursal_id: targetSucursalId ?? selectedConversation.sucursal_id ?? null,
+                }),
+            },
+        );
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo enviar la ubicación');
+
+            return false;
+        }
+
+        if (json.message) {
+            setMessages((prev) =>
+                prev.some((m) => m.id === json.message.id) ? prev : [...prev, json.message],
+            );
+            lastMessageIdRef.current = Math.max(lastMessageIdRef.current, json.message.id);
+        }
+
+        if (json.conversation) {
+            setSelectedConversation(json.conversation);
+        }
+
+        fetchConversations(true);
+        toast.success('Ubicación enviada al chat');
+
+        return true;
     };
 
     const handleSaveContact = async (payload: {
@@ -1305,9 +1461,11 @@ export default function CrmInboxIndex({
                             onSucursalIdChange={setSucursalId}
                             tags={tags}
                             sucursales={sucursales}
+                            agents={agents}
                             slaConfig={slaConfigState}
                             loading={loadingConversations}
                             onOpenNewChat={() => setNewChatOpen(true)}
+                            onBulkUpdate={handleBulkUpdate}
                         />
                     </aside>
 
@@ -1320,8 +1478,10 @@ export default function CrmInboxIndex({
                     >
                         <ChatPanel
                             conversation={selectedConversation}
+                            conversations={conversations}
                             messages={messages}
                             agents={agents}
+                            sucursales={sucursales}
                             tags={tags}
                             quickReplies={quickReplies}
                             whatsappTemplates={whatsappTemplates}
@@ -1344,6 +1504,9 @@ export default function CrmInboxIndex({
                             scheduledMessages={scheduledMessages}
                             onScheduleMessage={handleScheduleMessage}
                             onCancelScheduledMessage={handleCancelScheduledMessage}
+                            onReactToMessage={handleReactToMessage}
+                            onForwardMessage={handleForwardMessage}
+                            onSendLocation={handleSendLocation}
                             onSendMessage={handleSendMessage}
                             onUpdateConversation={handleUpdateConversation}
                         />
@@ -1354,6 +1517,15 @@ export default function CrmInboxIndex({
                         <aside className="hidden min-h-0 shrink-0 overflow-hidden border-l lg:block lg:w-[330px] xl:w-[360px]">
                             <ContactContextPanel
                                 contact={selectedConversation?.contact ?? null}
+                                conversationId={selectedConversation?.id ?? null}
+                                sucursalId={selectedConversation?.sucursal_id ?? null}
+                                inboundPhotosCount={
+                                    messages.filter(
+                                        (m) =>
+                                            m.direction === 'inbound' &&
+                                            m.message_type === 'image',
+                                    ).length
+                                }
                                 fixSaleContext={fixSaleContext}
                                 loadingContext={loadingContext}
                                 currencySymbol={currencySymbol}

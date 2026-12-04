@@ -2084,6 +2084,8 @@ class IntegrationController extends Controller
             $crmInbox = app(\App\Services\CrmInbox\CrmInboxService::class);
             if ($event === 'inbound_message') {
                 $crmInbox->handleInboundMessage($data, $sucursal);
+            } elseif ($event === 'reaction') {
+                $crmInbox->handleInboundReaction($data, $sucursal);
             } elseif ($event === 'queue_update') {
                 $crmInbox->handleQueueUpdate($data);
             } elseif ($event === 'receipt' || $event === 'receipt_update') {

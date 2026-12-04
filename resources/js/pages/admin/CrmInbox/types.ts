@@ -8,6 +8,9 @@ export interface CrmAgent {
 export interface CrmSucursal {
     id: number;
     nombre: string;
+    direccion?: string | null;
+    latitud?: number | string | null;
+    longitud?: number | string | null;
     whatsapp_instance: string | null;
     whatsapp_status: string | null;
     whatsapp_phone: string | null;
@@ -70,11 +73,18 @@ export interface CrmConversation {
 
 export interface CrmReplyPreview {
     id: number;
-    direction: 'inbound' | 'outbound' | 'internal_note';
+    direction: 'inbound' | 'outbound' | 'internal_note' | 'system';
     body: string | null;
-    message_type: 'text' | 'image' | 'document' | 'audio' | 'note';
+    message_type: 'text' | 'image' | 'document' | 'audio' | 'note' | 'system_event' | 'location';
     media_filename: string | null;
     sender_user_id?: number | null;
+}
+
+export interface CrmMessageReaction {
+    emoji: string;
+    by: 'agent' | 'customer';
+    user_id?: number | null;
+    name?: string | null;
 }
 
 export interface CrmMessage {
@@ -83,9 +93,9 @@ export interface CrmMessage {
     whatsapp_message_id: number | null;
     external_message_id: string | null;
     reply_to_message_id?: number | null;
-    direction: 'inbound' | 'outbound' | 'internal_note';
+    direction: 'inbound' | 'outbound' | 'internal_note' | 'system';
     sender_user_id: number | null;
-    message_type: 'text' | 'image' | 'document' | 'audio' | 'note';
+    message_type: 'text' | 'image' | 'document' | 'audio' | 'note' | 'system_event' | 'location';
     body: string | null;
     media_path: string | null;
     media_url: string | null;

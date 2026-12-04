@@ -50,7 +50,7 @@ class CrmInboxController extends Controller
         $sucursales = Sucursal::withoutGlobalScopes()
             ->where('empresa_id', $empresaId)
             ->orderBy('nombre')
-            ->get(['id', 'nombre', 'whatsapp_instance', 'whatsapp_status', 'whatsapp_phone']);
+            ->get(['id', 'nombre', 'direccion', 'latitud', 'longitud', 'whatsapp_instance', 'whatsapp_status', 'whatsapp_phone']);
 
         $tags = CrmTag::query()
             ->where('empresa_id', $empresaId)
@@ -436,6 +436,13 @@ class CrmInboxController extends Controller
             'bot_paused' => ['nullable', 'boolean'],
         ]);
 
+        $actor = $request->user();
+        $actorName = $actor?->name ?: 'Equipo';
+        $oldStatus = $conversation->status;
+        $oldAssignedId = $conversation->assigned_user_id;
+        $oldBotPaused = (bool) $conversation->bot_paused;
+        $oldTags = $conversation->tags()->get(['crm_tags.id', 'crm_tags.name']);
+
         $updates = [];
         if (array_key_exists('status', $validated)) {
             $updates['status'] = $validated['status'];
@@ -462,13 +469,73 @@ class CrmInboxController extends Controller
             $conversation->update($updates);
         }
 
+        if (array_key_exists('status', $validated) && $validated['status'] !== $oldStatus) {
+            $statusLabel = match ($validated['status']) {
+                CrmConversation::STATUS_RESOLVED => 'Resuelto',
+                CrmConversation::STATUS_PENDING => 'Pendiente',
+                default => 'Abierto',
+            };
+            $eventText = $validated['status'] === CrmConversation::STATUS_RESOLVED
+                ? "Conversación resuelta por {$actorName}"
+                : "Estado cambiado a {$statusLabel} por {$actorName}";
+            $this->crmInbox->recordSystemEvent($conversation, $eventText, $actor?->id, [
+                'event_type' => 'status_changed',
+                'from' => $oldStatus,
+                'to' => $validated['status'],
+            ]);
+        }
+
+        if (array_key_exists('assigned_user_id', $validated) && (int) ($validated['assigned_user_id'] ?? 0) !== (int) ($oldAssignedId ?? 0)) {
+            if ($validated['assigned_user_id']) {
+                $agentName = User::query()
+                    ->where('empresa_id', $conversation->empresa_id)
+                    ->where('id', (int) $validated['assigned_user_id'])
+                    ->value('name') ?: ('Asesor #' . $validated['assigned_user_id']);
+                $this->crmInbox->recordSystemEvent($conversation, "Asignado a {$agentName} por {$actorName}", $actor?->id, [
+                    'event_type' => 'assigned',
+                    'assigned_user_id' => (int) $validated['assigned_user_id'],
+                ]);
+            } else {
+                $this->crmInbox->recordSystemEvent($conversation, "Conversación liberada (Sin asignar) por {$actorName}", $actor?->id, [
+                    'event_type' => 'unassigned',
+                ]);
+            }
+        }
+
+        if (array_key_exists('bot_paused', $validated) && (bool) $validated['bot_paused'] !== $oldBotPaused) {
+            $this->crmInbox->recordSystemEvent(
+                $conversation,
+                $validated['bot_paused'] ? "Bot pausado manualmente por {$actorName}" : "Bot reactivado por {$actorName}",
+                $actor?->id,
+                ['event_type' => $validated['bot_paused'] ? 'bot_paused' : 'bot_resumed']
+            );
+        }
+
         if (array_key_exists('tag_ids', $validated)) {
-            $validTagIds = CrmTag::query()
+            $validTags = CrmTag::query()
                 ->where('empresa_id', $conversation->empresa_id)
                 ->whereIn('id', $validated['tag_ids'])
-                ->pluck('id')
-                ->all();
+                ->get(['id', 'name']);
+            $validTagIds = $validTags->pluck('id')->all();
             $conversation->tags()->sync($validTagIds);
+
+            $oldIds = $oldTags->pluck('id')->all();
+            foreach ($validTags as $t) {
+                if (! in_array($t->id, $oldIds, true)) {
+                    $this->crmInbox->recordSystemEvent($conversation, "Etiqueta \"{$t->name}\" añadida por {$actorName}", $actor?->id, [
+                        'event_type' => 'tag_added',
+                        'tag_id' => $t->id,
+                    ]);
+                }
+            }
+            foreach ($oldTags as $t) {
+                if (! in_array($t->id, $validTagIds, true)) {
+                    $this->crmInbox->recordSystemEvent($conversation, "Etiqueta \"{$t->name}\" quitada por {$actorName}", $actor?->id, [
+                        'event_type' => 'tag_removed',
+                        'tag_id' => $t->id,
+                    ]);
+                }
+            }
         }
 
         $this->crmInbox->notifyConversationUpdated($conversation);
@@ -477,6 +544,271 @@ class CrmInboxController extends Controller
             'ok' => true,
             'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
         ]);
+    }
+
+    public function bulkUpdateConversations(Request $request): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+
+        $validated = $request->validate([
+            'conversation_ids' => ['required', 'array', 'min:1', 'max:100'],
+            'conversation_ids.*' => ['integer'],
+            'action' => ['required', 'in:assign,status,add_tag,remove_tag'],
+            'assigned_user_id' => ['nullable', 'integer'],
+            'status' => ['nullable', 'in:open,pending,resolved'],
+            'tag_id' => ['nullable', 'integer'],
+        ]);
+
+        $actor = $request->user();
+        $actorName = $actor?->name ?: 'Equipo';
+        $action = (string) $validated['action'];
+
+        $conversations = CrmConversation::query()
+            ->where('empresa_id', $empresaId)
+            ->whereIn('id', $validated['conversation_ids'])
+            ->get();
+
+        if ($conversations->isEmpty()) {
+            return response()->json(['message' => 'No se encontraron conversaciones válidas.'], 404);
+        }
+
+        $targetAgent = null;
+        if ($action === 'assign' && ! empty($validated['assigned_user_id'])) {
+            $targetAgent = User::query()
+                ->where('empresa_id', $empresaId)
+                ->find((int) $validated['assigned_user_id']);
+            if (! $targetAgent) {
+                return response()->json(['message' => 'Asesor no válido para esta empresa.'], 422);
+            }
+        }
+
+        $targetTag = null;
+        if (in_array($action, ['add_tag', 'remove_tag'], true)) {
+            $targetTag = CrmTag::query()
+                ->where('empresa_id', $empresaId)
+                ->find((int) ($validated['tag_id'] ?? 0));
+            if (! $targetTag) {
+                return response()->json(['message' => 'Etiqueta no encontrada.'], 422);
+            }
+        }
+
+        $updatedCount = 0;
+
+        foreach ($conversations as $conversation) {
+            if ($action === 'assign') {
+                $newAgentId = $targetAgent?->id;
+                if ((int) ($conversation->assigned_user_id ?? 0) !== (int) ($newAgentId ?? 0)) {
+                    $conversation->update(['assigned_user_id' => $newAgentId]);
+                    $msg = $targetAgent
+                        ? "Asignado a {$targetAgent->name} por {$actorName} (lote)"
+                        : "Conversación liberada (Sin asignar) por {$actorName} (lote)";
+                    $this->crmInbox->recordSystemEvent($conversation, $msg, $actor?->id, [
+                        'event_type' => 'bulk_assign',
+                    ]);
+                    $updatedCount++;
+                }
+            } elseif ($action === 'status' && ! empty($validated['status'])) {
+                $newStatus = (string) $validated['status'];
+                if ($conversation->status !== $newStatus) {
+                    $upd = ['status' => $newStatus];
+                    if ($newStatus === CrmConversation::STATUS_RESOLVED) {
+                        $upd['bot_paused'] = false;
+                        $upd['bot_paused_until'] = null;
+                        $upd['bot_state'] = null;
+                    }
+                    $conversation->update($upd);
+                    $label = match ($newStatus) {
+                        CrmConversation::STATUS_RESOLVED => 'Conversación resuelta',
+                        CrmConversation::STATUS_PENDING => 'Marcada como Pendiente',
+                        default => 'Reabierta',
+                    };
+                    $this->crmInbox->recordSystemEvent($conversation, "{$label} por {$actorName} (lote)", $actor?->id, [
+                        'event_type' => 'bulk_status',
+                        'to' => $newStatus,
+                    ]);
+                    $updatedCount++;
+                }
+            } elseif ($action === 'add_tag' && $targetTag) {
+                $alreadyHas = $conversation->tags()->where('crm_tags.id', $targetTag->id)->exists();
+                if (! $alreadyHas) {
+                    $conversation->tags()->syncWithoutDetaching([$targetTag->id]);
+                    $this->crmInbox->recordSystemEvent($conversation, "Etiqueta \"{$targetTag->name}\" añadida por {$actorName} (lote)", $actor?->id, [
+                        'event_type' => 'bulk_tag_added',
+                    ]);
+                    $updatedCount++;
+                }
+            } elseif ($action === 'remove_tag' && $targetTag) {
+                $detached = $conversation->tags()->detach([$targetTag->id]);
+                if ($detached > 0) {
+                    $this->crmInbox->recordSystemEvent($conversation, "Etiqueta \"{$targetTag->name}\" quitada por {$actorName} (lote)", $actor?->id, [
+                        'event_type' => 'bulk_tag_removed',
+                    ]);
+                    $updatedCount++;
+                }
+            }
+
+            $this->crmInbox->notifyConversationUpdated($conversation->fresh());
+        }
+
+        return response()->json([
+            'ok' => true,
+            'updated_count' => $updatedCount,
+        ]);
+    }
+
+    public function reactToMessage(Request $request, CrmMessage $message): JsonResponse
+    {
+        $message->loadMissing('conversation');
+        if (! $message->conversation) {
+            return response()->json(['message' => 'Mensaje sin conversación.'], 404);
+        }
+
+        $this->authorizeEmpresa($request, $message->conversation->empresa_id);
+
+        if (in_array($message->direction, [CrmMessage::DIRECTION_INTERNAL_NOTE, CrmMessage::DIRECTION_SYSTEM], true)) {
+            return response()->json(['message' => 'Solo se puede reaccionar a mensajes de chat.'], 422);
+        }
+
+        $validated = $request->validate([
+            'emoji' => ['nullable', 'string', 'max:16'],
+        ]);
+
+        $result = $this->crmInbox->reactToMessage(
+            $message,
+            (string) ($validated['emoji'] ?? ''),
+            $request->user()
+        );
+
+        return response()->json([
+            'ok' => true,
+            'message' => $result['message'],
+        ]);
+    }
+
+    public function forwardMessage(Request $request, CrmMessage $message): JsonResponse
+    {
+        $message->loadMissing('conversation');
+        if (! $message->conversation) {
+            return response()->json(['message' => 'Mensaje sin conversación.'], 404);
+        }
+
+        $empresaId = $message->conversation->empresa_id;
+        $this->authorizeEmpresa($request, $empresaId);
+
+        if (in_array($message->direction, [CrmMessage::DIRECTION_INTERNAL_NOTE, CrmMessage::DIRECTION_SYSTEM], true)) {
+            return response()->json(['message' => 'No se pueden reenviar notas internas ni eventos del sistema.'], 422);
+        }
+
+        $validated = $request->validate([
+            'target_conversation_id' => ['nullable', 'integer'],
+            'phone' => ['nullable', 'string', 'min:7', 'max:32'],
+            'sucursal_id' => ['nullable', 'integer'],
+        ]);
+
+        if (! empty($validated['target_conversation_id'])) {
+            $targetConversation = CrmConversation::query()
+                ->where('empresa_id', $empresaId)
+                ->find((int) $validated['target_conversation_id']);
+
+            if (! $targetConversation) {
+                return response()->json(['message' => 'Conversación destino no encontrada.'], 404);
+            }
+
+            $forwarded = $this->crmInbox->forwardMessage(
+                $message,
+                $targetConversation,
+                $request->user()?->id
+            );
+
+            return response()->json([
+                'ok' => true,
+                'message' => $forwarded,
+                'conversation' => $targetConversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
+            ], 201);
+        }
+
+        if (! empty($validated['phone'])) {
+            $sucursalId = $validated['sucursal_id'] ?? $message->conversation->sucursal_id ?? $request->user()?->sucursal_id;
+            $sucursal = $sucursalId ? Sucursal::withoutGlobalScopes()->where('empresa_id', $empresaId)->find((int) $sucursalId) : null;
+            $empresa = Empresa::find($empresaId);
+            $countryCode = $sucursal?->paisTelefono?->codigo_telefonico ?? $empresa?->pais?->codigo_telefonico ?? '+58';
+            $formattedPhone = \App\Services\WhatsAppService::formatPhoneNumber((string) $validated['phone'], $countryCode);
+
+            if ($formattedPhone === '') {
+                return response()->json(['message' => 'Número telefónico destino inválido.'], 422);
+            }
+
+            $contact = CrmContact::firstOrCreate(
+                ['empresa_id' => $empresaId, 'phone' => $formattedPhone],
+                ['sucursal_id' => $sucursal?->id, 'last_interaction_at' => now()]
+            );
+
+            $targetConversation = CrmConversation::query()
+                ->where('empresa_id', $empresaId)
+                ->where('contact_id', $contact->id)
+                ->where('channel', 'whatsapp')
+                ->latest('id')
+                ->first();
+
+            if (! $targetConversation) {
+                $targetConversation = CrmConversation::create([
+                    'empresa_id' => $empresaId,
+                    'sucursal_id' => $sucursal?->id,
+                    'instance_name' => $sucursal?->getWhatsAppInstanceName(),
+                    'channel' => 'whatsapp',
+                    'contact_id' => $contact->id,
+                    'assigned_user_id' => $request->user()?->id,
+                    'status' => CrmConversation::STATUS_OPEN,
+                    'unread_count' => 0,
+                ]);
+            }
+
+            $forwarded = $this->crmInbox->forwardMessage(
+                $message,
+                $targetConversation,
+                $request->user()?->id
+            );
+
+            return response()->json([
+                'ok' => true,
+                'message' => $forwarded,
+                'conversation' => $targetConversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
+            ], 201);
+        }
+
+        return response()->json(['message' => 'Elige una conversación destino o escribe un número de teléfono.'], 422);
+    }
+
+    public function sendLocation(Request $request, CrmConversation $conversation): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        $validated = $request->validate([
+            'sucursal_id' => ['nullable', 'integer'],
+        ]);
+
+        $targetSucursalId = $validated['sucursal_id'] ?? $conversation->sucursal_id ?? $request->user()?->sucursal_id;
+        $sucursal = Sucursal::withoutGlobalScopes()
+            ->where('empresa_id', $conversation->empresa_id)
+            ->when($targetSucursalId, fn ($q) => $q->where('id', (int) $targetSucursalId))
+            ->first()
+            ?? Sucursal::withoutGlobalScopes()->where('empresa_id', $conversation->empresa_id)->first();
+
+        if (! $sucursal) {
+            return response()->json(['message' => 'No se encontró una sucursal asociada para compartir ubicación.'], 404);
+        }
+
+        try {
+            $message = $this->crmInbox->sendBranchLocation($conversation, $sucursal, $request->user()?->id);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'message' => $message,
+            'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
+        ], 201);
     }
 
     public function contactContext(Request $request, CrmContact $contact): JsonResponse

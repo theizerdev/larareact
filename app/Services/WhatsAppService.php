@@ -926,6 +926,86 @@ class WhatsAppService
     }
 
     /**
+     * Enviar o quitar una reacción emoji sobre un mensaje existente de WhatsApp.
+     */
+    public function sendReaction(
+        string $to,
+        string $targetMessageId,
+        string $emoji,
+        bool $targetFromMe = false,
+        ?string $instance = null
+    ): array {
+        $instanceName = $instance ?? $this->instanceName;
+        $toFormatted = self::formatPhoneNumber($to, $this->countryCode);
+
+        if ($toFormatted === '' || trim($targetMessageId) === '') {
+            return ['success' => false, 'error' => 'Destinatario o ID de mensaje inválido.'];
+        }
+
+        try {
+            $response = $this->client()->timeout(12)->post("{$this->baseUrl}/api/message/send-reaction/{$instanceName}", [
+                'to' => $toFormatted,
+                'targetMessageId' => $targetMessageId,
+                'emoji' => $emoji,
+                'targetFromMe' => $targetFromMe,
+                'country_code' => $this->countryCode,
+            ]);
+
+            if ($response->successful()) {
+                return $response->json() ?? ['success' => true];
+            }
+
+            $body = $response->json();
+
+            return ['success' => false, 'error' => (string) ($body['detail'] ?? $body['error'] ?? ('HTTP '.$response->status()))];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Enviar una ubicación geográfica (pin de mapa) por WhatsApp.
+     */
+    public function sendLocation(
+        string $to,
+        float $latitude,
+        float $longitude,
+        string $name = '',
+        string $address = '',
+        ?string $url = null,
+        ?string $instance = null
+    ): array {
+        $instanceName = $instance ?? $this->instanceName;
+        $toFormatted = self::formatPhoneNumber($to, $this->countryCode);
+
+        if ($toFormatted === '') {
+            return ['success' => false, 'error' => 'Número telefónico inválido.'];
+        }
+
+        try {
+            $response = $this->client()->timeout(18)->post("{$this->baseUrl}/api/message/send-location/{$instanceName}", [
+                'to' => $toFormatted,
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'name' => $name,
+                'address' => $address,
+                'url' => $url ?? "https://maps.google.com/?q={$latitude},{$longitude}",
+                'country_code' => $this->countryCode,
+            ]);
+
+            if ($response->successful()) {
+                return $response->json() ?? ['success' => true];
+            }
+
+            $body = $response->json();
+
+            return ['success' => false, 'error' => (string) ($body['detail'] ?? $body['error'] ?? ('HTTP '.$response->status()))];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
      * Estadísticas completas de la cola y políticas Anti-Baneo de la sucursal.
      */
     public function getQueueStats(?string $instance = null): array

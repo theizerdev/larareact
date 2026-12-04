@@ -127,6 +127,8 @@ class CrmInboxTest extends TestCase
             $table->string('nombre');
             $table->string('telefono')->nullable();
             $table->string('direccion')->nullable();
+            $table->decimal('latitud', 11, 8)->nullable();
+            $table->decimal('longitud', 11, 8)->nullable();
             $table->boolean('status')->default(true);
             $table->string('whatsapp_instance')->nullable();
             $table->string('whatsapp_phone')->nullable();
@@ -1976,5 +1978,434 @@ class CrmInboxTest extends TestCase
             'sla_warning_minutes' => 8,
             'sla_critical_minutes' => 25,
         ]);
+    }
+
+    public function test_system_timeline_events_are_recorded_for_round_robin_and_conversation_changes(): void
+    {
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => false,
+            'auto_assign_enabled' => true,
+            'auto_assign_agent_ids' => [$this->adminUser->id],
+        ]));
+
+        $tag = CrmTag::create([
+            'empresa_id' => $this->empresa->id,
+            'name' => 'Cotización',
+            'color' => '#3b82f6',
+        ]);
+
+        $service = app(CrmInboxService::class);
+        $inbound = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584121119988',
+            'push_name' => 'Elena Timeline',
+            'message_id' => 'TL_IN_1',
+            'text' => 'Hola, quiero cotizar pantalla',
+        ], $this->sucursal);
+
+        $conv = $inbound->conversation->fresh();
+        $this->assertSame('Hola, quiero cotizar pantalla', $conv->last_message_preview);
+
+        // Evento automático de Round-Robin en la línea de tiempo
+        $this->assertDatabaseHas('crm_messages', [
+            'conversation_id' => $conv->id,
+            'direction' => CrmMessage::DIRECTION_SYSTEM,
+            'message_type' => 'system_event',
+            'body' => "Asignado automáticamente a {$this->adminUser->name} por Round-Robin",
+        ]);
+
+        // Cambiar estado, etiqueta y pausa bot desde el controller
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->patchJson("/admin/crm-inbox/api/conversations/{$conv->id}", [
+                'status' => 'resolved',
+                'tag_ids' => [$tag->id],
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseHas('crm_messages', [
+            'conversation_id' => $conv->id,
+            'direction' => CrmMessage::DIRECTION_SYSTEM,
+            'body' => "Conversación resuelta por {$this->adminUser->name}",
+        ]);
+        $this->assertDatabaseHas('crm_messages', [
+            'conversation_id' => $conv->id,
+            'direction' => CrmMessage::DIRECTION_SYSTEM,
+            'body' => "Etiqueta \"Cotización\" añadida por {$this->adminUser->name}",
+        ]);
+
+        // last_message_preview no debe ser sobrescrito por eventos internos
+        $this->assertSame('Hola, quiero cotizar pantalla', $conv->fresh()->last_message_preview);
+    }
+
+    public function test_bulk_update_reassigns_tags_and_resolves_multiple_conversations(): void
+    {
+        $secondAgent = User::create([
+            'name' => 'Carlos Asesor',
+            'email' => 'carlos@fixsale.test',
+            'password' => bcrypt('secret'),
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+        ]);
+
+        $tag = CrmTag::create([
+            'empresa_id' => $this->empresa->id,
+            'name' => 'Turno Tarde',
+            'color' => '#10b981',
+        ]);
+
+        $c1 = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584120001010',
+            'name' => 'Cliente Lote 1',
+        ]);
+        $c2 = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584120002020',
+            'name' => 'Cliente Lote 2',
+        ]);
+
+        $conv1 = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $c1->id,
+            'status' => 'open',
+        ]);
+        $conv2 = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $c2->id,
+            'status' => 'pending',
+        ]);
+
+        // 1) Reasignar en lote
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson('/admin/crm-inbox/api/conversations/bulk-update', [
+                'conversation_ids' => [$conv1->id, $conv2->id],
+                'action' => 'assign',
+                'assigned_user_id' => $secondAgent->id,
+            ])
+            ->assertOk()
+            ->assertJsonPath('updated_count', 2);
+
+        $this->assertSame($secondAgent->id, $conv1->fresh()->assigned_user_id);
+        $this->assertSame($secondAgent->id, $conv2->fresh()->assigned_user_id);
+
+        // 2) Etiquetar en lote
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson('/admin/crm-inbox/api/conversations/bulk-update', [
+                'conversation_ids' => [$conv1->id, $conv2->id],
+                'action' => 'add_tag',
+                'tag_id' => $tag->id,
+            ])
+            ->assertOk()
+            ->assertJsonPath('updated_count', 2);
+
+        $this->assertTrue($conv1->fresh()->tags->contains('id', $tag->id));
+        $this->assertTrue($conv2->fresh()->tags->contains('id', $tag->id));
+
+        // 3) Resolver en lote
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson('/admin/crm-inbox/api/conversations/bulk-update', [
+                'conversation_ids' => [$conv1->id, $conv2->id],
+                'action' => 'status',
+                'status' => 'resolved',
+            ])
+            ->assertOk()
+            ->assertJsonPath('updated_count', 2);
+
+        $this->assertSame('resolved', $conv1->fresh()->status);
+        $this->assertSame('resolved', $conv2->fresh()->status);
+    }
+
+    public function test_emoji_reactions_sync_outbound_and_inbound_via_webhook(): void
+    {
+        $sentReactions = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendReaction')->willReturnCallback(
+            function ($emp, $suc, $phone, $targetId, $emoji, $fromMe) use (&$sentReactions) {
+                $sentReactions[] = compact('phone', 'targetId', 'emoji', 'fromMe');
+
+                return ['success' => true];
+            }
+        );
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584125551234',
+            'name' => 'Cliente Reacción',
+        ]);
+        $conv = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'instance_name' => 'sucursal_demo_1',
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+        $msg = CrmMessage::create([
+            'conversation_id' => $conv->id,
+            'external_message_id' => 'WA_REACT_TARGET_1',
+            'direction' => CrmMessage::DIRECTION_INBOUND,
+            'message_type' => 'text',
+            'body' => 'Aquí está mi equipo',
+            'status' => 'delivered',
+        ]);
+
+        // Reacción saliente 👍
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/messages/{$msg->id}/react", [
+                'emoji' => '👍',
+            ])
+            ->assertOk()
+            ->assertJsonPath('message.metadata.reactions.0.emoji', '👍')
+            ->assertJsonPath('message.metadata.reactions.0.by', 'agent');
+
+        $this->assertCount(1, $sentReactions);
+        $this->assertSame('WA_REACT_TARGET_1', $sentReactions[0]['targetId']);
+        $this->assertSame('👍', $sentReactions[0]['emoji']);
+
+        // Mismo emoji del mismo agente lo alterna (quita)
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/messages/{$msg->id}/react", [
+                'emoji' => '👍',
+            ])
+            ->assertOk();
+
+        $this->assertEmpty($msg->fresh()->metadata['reactions'] ?? []);
+        $this->assertSame('', $sentReactions[1]['emoji']);
+
+        // Reacción entrante desde WhatsApp por webhook
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'reaction',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584125551234',
+                'target_message_id' => 'WA_REACT_TARGET_1',
+                'emoji' => '❤️',
+            ],
+        ])->assertOk();
+
+        $freshReactions = $msg->fresh()->metadata['reactions'] ?? [];
+        $this->assertCount(1, $freshReactions);
+        $this->assertSame('❤️', $freshReactions[0]['emoji']);
+        $this->assertSame('customer', $freshReactions[0]['by']);
+    }
+
+    public function test_forward_message_and_send_branch_location(): void
+    {
+        Storage::fake('public');
+        Storage::disk('public')->put('crm-inbox/test_forward.txt', 'detalle tecnico');
+
+        $sentTextBodies = [];
+        $sentMediaPayloads = [];
+        $sentLocations = [];
+
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(
+            function ($emp, $suc, $phone, $text) use (&$sentTextBodies) {
+                $sentTextBodies[] = compact('phone', 'text');
+
+                return [
+                    'success' => true,
+                    'external_message_id' => 'FWD_TXT_' . count($sentTextBodies),
+                    'whatsapp_message_id' => null,
+                    'status' => 'sent',
+                    'instance_name' => 'sucursal_demo_1',
+                    'error' => null,
+                ];
+            }
+        );
+        $mockAdapter->method('sendMedia')->willReturnCallback(
+            function ($emp, $suc, $phone, $path, $mediaType, $caption) use (&$sentMediaPayloads) {
+                $sentMediaPayloads[] = compact('phone', 'path', 'mediaType', 'caption');
+
+                return [
+                    'success' => true,
+                    'external_message_id' => 'FWD_DOC_' . count($sentMediaPayloads),
+                    'whatsapp_message_id' => null,
+                    'status' => 'sent',
+                    'instance_name' => 'sucursal_demo_1',
+                    'error' => null,
+                ];
+            }
+        );
+        $mockAdapter->method('sendLocation')->willReturnCallback(
+            function ($emp, $suc, $phone, $lat, $lng, $name, $address) use (&$sentLocations) {
+                $sentLocations[] = compact('phone', 'lat', 'lng', 'name', 'address');
+
+                return [
+                    'success' => true,
+                    'external_message_id' => 'LOC_WA_' . count($sentLocations),
+                    'whatsapp_message_id' => null,
+                    'status' => 'sent',
+                    'instance_name' => 'sucursal_demo_1',
+                    'error' => null,
+                ];
+            }
+        );
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $cSource = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584124440001',
+            'name' => 'Origen',
+        ]);
+        $cTarget = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584124440002',
+            'name' => 'Destino',
+        ]);
+
+        $convSource = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $cSource->id,
+            'status' => 'open',
+        ]);
+        $convTarget = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $cTarget->id,
+            'status' => 'open',
+        ]);
+
+        $msgToForward = CrmMessage::create([
+            'conversation_id' => $convSource->id,
+            'direction' => CrmMessage::DIRECTION_INBOUND,
+            'message_type' => 'document',
+            'body' => 'Presupuesto adjunto',
+            'media_path' => 'crm-inbox/test_forward.txt',
+            'media_mime' => 'text/plain',
+            'media_filename' => 'presupuesto.txt',
+            'status' => 'delivered',
+        ]);
+
+        // Reenviar hacia convTarget
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/messages/{$msgToForward->id}/forward", [
+                'target_conversation_id' => $convTarget->id,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('message.conversation_id', $convTarget->id)
+            ->assertJsonPath('message.metadata.is_forwarded', true);
+
+        $this->assertCount(1, $sentMediaPayloads);
+        $this->assertSame('584124440002', $sentMediaPayloads[0]['phone']);
+
+        // Compartir ubicación con coordenadas de la sucursal
+        $this->sucursal->update([
+            'direccion' => 'Av. Libertador Centro Comercial Local 4',
+            'latitud' => 10.491016,
+            'longitud' => -66.851691,
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$convTarget->id}/send-location", [
+                'sucursal_id' => $this->sucursal->id,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('message.message_type', 'location')
+            ->assertJsonPath('message.metadata.location.sucursal_id', $this->sucursal->id);
+
+        $this->assertCount(1, $sentLocations);
+        $this->assertSame('Sede Principal', $sentLocations[0]['name']);
+    }
+
+    public function test_reparacion_create_prefills_whatsapp_client_and_inbound_photos(): void
+    {
+        Storage::fake('public');
+        Storage::disk('public')->put('crm-inbox/foto1.jpg', 'img1');
+        Storage::disk('public')->put('crm-inbox/foto2.jpg', 'img2');
+
+        Schema::create('categorias', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->string('nombre');
+            $table->string('slug')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('marcas', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->string('nombre');
+            $table->timestamps();
+        });
+        Schema::create('modelos', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('marca_id');
+            $table->unsignedBigInteger('categoria_id')->nullable();
+            $table->string('nombre_comercial');
+            $table->string('codigo_modelo')->nullable();
+            $table->timestamps();
+        });
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584149990011',
+            'name' => 'Sofía Preorden',
+            'custom_fields' => [
+                'cotizacion_dispositivo' => 'Samsung S23',
+                'cotizacion_falla' => 'No carga',
+            ],
+        ]);
+        $conv = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+
+        CrmMessage::create([
+            'conversation_id' => $conv->id,
+            'direction' => CrmMessage::DIRECTION_INBOUND,
+            'message_type' => 'image',
+            'media_path' => 'crm-inbox/foto1.jpg',
+            'media_mime' => 'image/jpeg',
+            'status' => 'delivered',
+        ]);
+        CrmMessage::create([
+            'conversation_id' => $conv->id,
+            'direction' => CrmMessage::DIRECTION_INBOUND,
+            'message_type' => 'image',
+            'media_path' => 'crm-inbox/foto2.jpg',
+            'media_mime' => 'image/jpeg',
+            'status' => 'delivered',
+        ]);
+
+        $response = $this->actingAs($this->adminUser)
+            ->get("/admin/reparaciones/create?crm_contact_id={$contact->id}&crm_conversation_id={$conv->id}")
+            ->assertOk();
+
+        $inertiaPage = $response->viewData('page');
+        $prefill = $inertiaPage['props']['prefill'] ?? [];
+
+        $this->assertSame('Sofía Preorden', $prefill['cliente_nombre'] ?? null);
+        $this->assertSame('584149990011', $prefill['cliente_telefono'] ?? null);
+        $this->assertSame('Samsung S23', $prefill['dispositivo'] ?? null);
+        $this->assertSame('No carga', $prefill['descripcion_falla'] ?? null);
+        $this->assertSame(2, $prefill['crm_photos_count'] ?? 0);
+        $this->assertStringContainsString('crm-inbox/foto1.jpg', $prefill['evidencias_fotos']['frente'] ?? '');
+        $this->assertStringContainsString('crm-inbox/foto2.jpg', $prefill['evidencias_fotos']['trasero'] ?? '');
     }
 }

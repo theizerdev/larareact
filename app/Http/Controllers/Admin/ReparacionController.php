@@ -523,6 +523,13 @@ class ReparacionController extends Controller
             'cliente_telefono' => (string) $request->input('cliente_telefono', ''),
             'dispositivo' => (string) $request->input('dispositivo', ''),
             'descripcion_falla' => (string) $request->input('descripcion_falla', ''),
+            'evidencias_fotos' => [
+                'frente' => '',
+                'trasero' => '',
+                'borde_sup' => '',
+                'borde_inf' => '',
+            ],
+            'crm_photos_count' => 0,
         ];
 
         if ($request->filled('crm_contact_id')) {
@@ -542,6 +549,61 @@ class ReparacionController extends Controller
                     }
                     if ($prefill['descripcion_falla'] === '') {
                         $prefill['descripcion_falla'] = (string) ($cf['cotizacion_falla'] ?? '');
+                    }
+
+                    // Vincular Cliente de FixSale automáticamente si coincide por teléfono
+                    if (empty($prefill['cliente_id'])) {
+                        $digits = preg_replace('/\D/', '', (string) $crmContact->phone) ?: '';
+                        $lastDigits = strlen($digits) > 10 ? substr($digits, -10) : $digits;
+                        if (strlen($lastDigits) >= 7) {
+                            $matchedCliente = Cliente::withoutGlobalScopes()
+                                ->where('empresa_id', $empresaId)
+                                ->where(function ($q) use ($digits, $lastDigits) {
+                                    $q->where('telefono', 'like', "%{$lastDigits}%")
+                                        ->orWhere('telefono', 'like', "%{$digits}%");
+                                })
+                                ->first(['id', 'nombre']);
+                            if ($matchedCliente) {
+                                $prefill['cliente_id'] = $matchedCliente->id;
+                                $prefill['cliente_nombre'] = $matchedCliente->nombre;
+                            }
+                        }
+                    }
+
+                    // Precargar hasta 4 fotos recibidas por WhatsApp como evidencias iniciales
+                    $convIdParam = $request->integer('crm_conversation_id');
+                    $convIds = $convIdParam > 0
+                        ? [$convIdParam]
+                        : \App\Models\CrmInbox\CrmConversation::query()
+                            ->where('empresa_id', $empresaId)
+                            ->where('contact_id', $crmContact->id)
+                            ->pluck('id')
+                            ->all();
+
+                    if ($convIds !== []) {
+                        $imageMessages = \App\Models\CrmInbox\CrmMessage::query()
+                            ->whereIn('conversation_id', $convIds)
+                            ->where('direction', \App\Models\CrmInbox\CrmMessage::DIRECTION_INBOUND)
+                            ->where('message_type', 'image')
+                            ->whereNotNull('media_path')
+                            ->orderByDesc('id')
+                            ->limit(4)
+                            ->get()
+                            ->reverse()
+                            ->values();
+
+                        $slots = ['frente', 'trasero', 'borde_sup', 'borde_inf'];
+                        $loadedPhotos = 0;
+                        foreach ($imageMessages as $idx => $imgMsg) {
+                            if (! isset($slots[$idx]) || empty($imgMsg->media_path)) {
+                                continue;
+                            }
+                            if (\Illuminate\Support\Facades\Storage::disk('public')->exists($imgMsg->media_path)) {
+                                $prefill['evidencias_fotos'][$slots[$idx]] = \Illuminate\Support\Facades\Storage::url($imgMsg->media_path);
+                                $loadedPhotos++;
+                            }
+                        }
+                        $prefill['crm_photos_count'] = $loadedPhotos;
                     }
                 }
             } catch (\Throwable) {

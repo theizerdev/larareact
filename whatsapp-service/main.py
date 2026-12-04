@@ -134,6 +134,24 @@ class BlacklistRequest(BaseModel):
     reason: Optional[str] = "MANUAL_BLOCK"
 
 
+class SendReactionRequest(BaseModel):
+    to: str
+    targetMessageId: str
+    emoji: str = ""
+    targetFromMe: Optional[bool] = False
+    country_code: Optional[str] = "+58"
+
+
+class SendLocationRequest(BaseModel):
+    to: str
+    latitude: float
+    longitude: float
+    name: Optional[str] = ""
+    address: Optional[str] = ""
+    url: Optional[str] = ""
+    country_code: Optional[str] = "+58"
+
+
 # ── RUTAS PRINCIPALES ─────────────────────────────────────────────
 
 @app.get("/")
@@ -316,6 +334,38 @@ async def send_media_message(instance_name: str, req: SendMediaRequest):
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Fallo al despachar multimedia"))
+    return res
+
+
+@app.post("/api/message/send-reaction/{instance_name}")
+async def send_reaction_message(instance_name: str, req: SendReactionRequest):
+    res = await whatsapp_engine.send_reaction(
+        instance_name=instance_name,
+        to=req.to,
+        target_message_id=req.targetMessageId,
+        emoji=req.emoji,
+        target_from_me=bool(req.targetFromMe),
+        country_code=req.country_code or "+58",
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Fallo al enviar reacción"))
+    return res
+
+
+@app.post("/api/message/send-location/{instance_name}")
+async def send_location_message(instance_name: str, req: SendLocationRequest):
+    res = await whatsapp_engine.send_location(
+        instance_name=instance_name,
+        to=req.to,
+        latitude=req.latitude,
+        longitude=req.longitude,
+        name=req.name or "",
+        address=req.address or "",
+        url=req.url or "",
+        country_code=req.country_code or "+58",
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Fallo al enviar ubicación"))
     return res
 
 

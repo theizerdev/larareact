@@ -57,7 +57,13 @@ from neonize.events import (
     TemporaryBanEv,
 )
 from neonize.proto.waCompanionReg.WACompanionReg_pb2 import DeviceProps
-from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import AudioMessage, ContextInfo, ExtendedTextMessage, Message
+from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import (
+    AudioMessage,
+    ContextInfo,
+    ExtendedTextMessage,
+    LocationMessage,
+    Message,
+)
 from neonize.utils import build_jid
 from neonize.utils.enum import (
     ChatPresence,
@@ -1036,6 +1042,26 @@ class WhatsAppPythonEngine:
                 msg_id = str(getattr(ev.Info, "ID", "") or "")
                 msg = ev.Message
 
+                if msg.HasField("reactionMessage"):
+                    react = msg.reactionMessage
+                    target_id = str(getattr(react.key, "ID", "") or "").strip()
+                    emoji = str(getattr(react, "text", "") or "").strip()
+                    if target_id:
+                        self._schedule_coro(
+                            self._forward_webhook(
+                                "reaction",
+                                {
+                                    "instance": rt.instance_name,
+                                    "from": sender_phone,
+                                    "push_name": push_name,
+                                    "target_message_id": target_id,
+                                    "emoji": emoji,
+                                    "reaction_message_id": msg_id,
+                                },
+                            )
+                        )
+                    return
+
                 text_body = ""
                 quoted_stanza_id = ""
                 if getattr(msg, "conversation", None):
@@ -1077,6 +1103,17 @@ class WhatsAppPythonEngine:
                     filename = f"nota_voz.{ext}" if is_ptt else f"audio.{ext}"
                     if not quoted_stanza_id and msg.audioMessage.HasField("contextInfo"):
                         quoted_stanza_id = str(getattr(msg.audioMessage.contextInfo, "stanzaID", "") or "").strip()
+                elif msg.HasField("locationMessage"):
+                    loc = msg.locationMessage
+                    lat = float(getattr(loc, "degreesLatitude", 0.0) or 0.0)
+                    lng = float(getattr(loc, "degreesLongitude", 0.0) or 0.0)
+                    loc_name = str(getattr(loc, "name", "") or "").strip()
+                    loc_addr = str(getattr(loc, "address", "") or "").strip()
+                    media_type = "location"
+                    parts = [p for p in [loc_name, loc_addr, f"https://maps.google.com/?q={lat},{lng}"] if p]
+                    text_body = "📍 " + "\n".join(parts)
+                    if not quoted_stanza_id and loc.HasField("contextInfo"):
+                        quoted_stanza_id = str(getattr(loc.contextInfo, "stanzaID", "") or "").strip()
 
                 media_base64 = None
                 media_file_id = None
@@ -1950,6 +1987,118 @@ class WhatsAppPythonEngine:
         except Exception as e:
             err_str = str(e)
             logger.error(f"[WA {rt.instance_name}] Error enviando archivo: {err_str}")
+            return {"success": False, "error": err_str}
+
+    async def send_reaction(
+        self,
+        instance_name: str,
+        to: str,
+        target_message_id: str,
+        emoji: str,
+        target_from_me: bool = False,
+        country_code: str = "+58",
+    ) -> Dict[str, Any]:
+        rt = self._get_or_create_runtime(instance_name)
+        formatted = format_phone_number(to, country_code)
+
+        if not formatted or len(formatted) < 10:
+            return {"success": False, "error": f"Número telefónico inválido: {to}"}
+
+        with rt.lock:
+            if rt.connection_state != "CONNECTED" or rt.client is None:
+                return {"success": False, "error": f"Instancia '{rt.instance_name}' desconectada."}
+            client = rt.client
+            my_phone = rt.phone_number
+
+        jid = build_jid(formatted)
+        loop = asyncio.get_running_loop()
+
+        try:
+            def _send_react():
+                sender_jid = jid
+                if target_from_me:
+                    try:
+                        me = client.get_me()
+                        if me and getattr(me, "JID", None) and me.JID.User:
+                            sender_jid = me.JID
+                        elif my_phone:
+                            sender_jid = build_jid(my_phone)
+                    except Exception:
+                        if my_phone:
+                            sender_jid = build_jid(my_phone)
+
+                reaction_proto = client.build_reaction(
+                    chat=jid,
+                    sender=sender_jid,
+                    message_id=str(target_message_id),
+                    reaction=str(emoji or ""),
+                )
+                return client.send_message(jid, reaction_proto)
+
+            resp = await loop.run_in_executor(None, _send_react)
+            ext_id = str(getattr(resp, "ID", "") or f"react_{int(time.time() * 1000)}")
+
+            return {
+                "success": True,
+                "messageId": ext_id,
+                "emoji": emoji,
+                "targetMessageId": target_message_id,
+            }
+        except Exception as e:
+            err_str = str(e)
+            logger.warning(f"[WA {rt.instance_name}] Error enviando reacción: {err_str}")
+            return {"success": False, "error": err_str}
+
+    async def send_location(
+        self,
+        instance_name: str,
+        to: str,
+        latitude: float,
+        longitude: float,
+        name: str = "",
+        address: str = "",
+        url: str = "",
+        country_code: str = "+58",
+    ) -> Dict[str, Any]:
+        rt = self._get_or_create_runtime(instance_name)
+        formatted = format_phone_number(to, country_code)
+
+        if not formatted or len(formatted) < 10:
+            return {"success": False, "error": f"Número telefónico inválido: {to}"}
+
+        with rt.lock:
+            if rt.connection_state != "CONNECTED" or rt.client is None:
+                return {"success": False, "error": f"Instancia '{rt.instance_name}' desconectada."}
+            client = rt.client
+
+        jid = build_jid(formatted)
+        loop = asyncio.get_running_loop()
+
+        try:
+            def _send_loc():
+                loc_proto = Message(
+                    locationMessage=LocationMessage(
+                        degreesLatitude=float(latitude),
+                        degreesLongitude=float(longitude),
+                        name=str(name or ""),
+                        address=str(address or ""),
+                        URL=str(url or ""),
+                    )
+                )
+                return client.send_message(jid, loc_proto)
+
+            resp = await loop.run_in_executor(None, _send_loc)
+            ext_id = str(getattr(resp, "ID", "") or f"loc_{int(time.time() * 1000)}")
+
+            return {
+                "success": True,
+                "messageId": ext_id,
+                "data": {"key": {"id": ext_id}},
+                "formatted_phone": formatted,
+            }
+        except Exception as e:
+            err_str = str(e)
+            logger.warning(f"[WA {rt.instance_name}] Error enviando ubicación: {err_str}")
             return {"success": False, "error": err_str}
 
     def enqueue_text(

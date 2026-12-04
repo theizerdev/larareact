@@ -1,14 +1,20 @@
 import {
+    Check,
+    CheckCircle2,
     Clock,
     Inbox,
+    ListChecks,
     MessageSquarePlus,
     Search,
     SlidersHorizontal,
+    Tag as TagIcon,
     User,
+    UserPlus,
     X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -26,7 +32,9 @@ import {
 import { cn } from '@/lib/utils';
 import type {
     ConversationCounts,
+    ConversationStatus,
     ConversationTab,
+    CrmAgent,
     CrmConversation,
     CrmSlaConfig,
     CrmSucursal,
@@ -58,9 +66,17 @@ interface ConversationListProps {
     onSucursalIdChange: (val: string) => void;
     tags: CrmTag[];
     sucursales: CrmSucursal[];
+    agents?: CrmAgent[];
     slaConfig?: CrmSlaConfig;
     loading: boolean;
     onOpenNewChat: () => void;
+    onBulkUpdate?: (payload: {
+        conversation_ids: number[];
+        action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
+        assigned_user_id?: number | null;
+        status?: ConversationStatus;
+        tag_id?: number;
+    }) => Promise<boolean>;
 }
 
 const DEFAULT_SLA_CONFIG: CrmSlaConfig = {
@@ -83,11 +99,16 @@ export default function ConversationList({
     onSucursalIdChange,
     tags,
     sucursales,
+    agents = [],
     slaConfig = DEFAULT_SLA_CONFIG,
     loading,
     onOpenNewChat,
+    onBulkUpdate,
 }: ConversationListProps) {
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
+    const [bulkMode, setBulkMode] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<number[]>([]);
+    const [bulkBusy, setBulkBusy] = useState(false);
 
     useEffect(() => {
         const timer = window.setInterval(() => {
@@ -96,6 +117,39 @@ export default function ConversationList({
 
         return () => window.clearInterval(timer);
     }, []);
+
+    const toggleBulkSelection = (convId: number) => {
+        setSelectedIds((prev) =>
+            prev.includes(convId) ? prev.filter((id) => id !== convId) : [...prev, convId],
+        );
+    };
+
+    const runBulkAction = async (payload: {
+        action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
+        assigned_user_id?: number | null;
+        status?: ConversationStatus;
+        tag_id?: number;
+    }) => {
+        if (!onBulkUpdate || selectedIds.length === 0 || bulkBusy) {
+            return;
+        }
+
+        setBulkBusy(true);
+
+        try {
+            const ok = await onBulkUpdate({
+                conversation_ids: selectedIds,
+                ...payload,
+            });
+
+            if (ok) {
+                setSelectedIds([]);
+                setBulkMode(false);
+            }
+        } finally {
+            setBulkBusy(false);
+        }
+    };
     const tabs: { key: ConversationTab; label: string; count: number }[] = [
         { key: 'all', label: 'Todos', count: counts.all },
         { key: 'mine', label: 'Míos', count: counts.mine },
@@ -126,16 +180,38 @@ export default function ConversationList({
                         )}
                     </div>
 
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-8 gap-1.5 px-2.5 text-xs font-medium"
-                        onClick={onOpenNewChat}
-                    >
-                        <MessageSquarePlus className="size-3.5" />
-                        Nuevo
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                        {onBulkUpdate && (
+                            <Button
+                                type="button"
+                                size="icon"
+                                variant={bulkMode ? 'secondary' : 'outline'}
+                                className={cn(
+                                    'h-8 w-8',
+                                    bulkMode &&
+                                        'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                                )}
+                                onClick={() => {
+                                    setBulkMode((prev) => !prev);
+                                    setSelectedIds([]);
+                                }}
+                                title="Selección múltiple para acciones en lote"
+                                aria-label="Selección múltiple para acciones en lote"
+                            >
+                                <ListChecks className="size-4" />
+                            </Button>
+                        )}
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5 px-2.5 text-xs font-medium"
+                            onClick={onOpenNewChat}
+                        >
+                            <MessageSquarePlus className="size-3.5" />
+                            Nuevo
+                        </Button>
+                    </div>
                 </div>
 
                 {/* Buscador + Botón de Filtros en Popover */}
@@ -310,6 +386,44 @@ export default function ConversationList({
                 })}
             </div>
 
+            {/* Barra de selección múltiple activa */}
+            {bulkMode && (
+                <div className="flex items-center justify-between gap-2 border-b bg-emerald-500/[0.06] px-3.5 py-2 text-xs">
+                    <span className="font-medium text-foreground">
+                        {selectedIds.length === 0
+                            ? 'Marca chats para actuar en lote'
+                            : `${selectedIds.length} seleccionado${selectedIds.length === 1 ? '' : 's'}`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                        {conversations.length > 0 && (
+                            <button
+                                type="button"
+                                className="font-medium text-emerald-700 hover:underline dark:text-emerald-300"
+                                onClick={() =>
+                                    setSelectedIds(
+                                        selectedIds.length === conversations.length
+                                            ? []
+                                            : conversations.map((c) => c.id),
+                                    )
+                                }
+                            >
+                                {selectedIds.length === conversations.length ? 'Ninguno' : 'Todos'}
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                                setBulkMode(false);
+                                setSelectedIds([]);
+                            }}
+                        >
+                            Cerrar
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* Lista de conversaciones */}
             <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto divide-y divide-border/50">
                 {loading && conversations.length === 0 ? (
@@ -358,6 +472,7 @@ export default function ConversationList({
                 ) : (
                     conversations.map((conv) => {
                         const isSelected = conv.id === selectedId;
+                        const isChecked = selectedIds.includes(conv.id);
                         const contactTitle = conv.contact?.name || formatPhoneDisplay(conv.contact?.phone) || 'Sin nombre';
                         const rawPreview = conv.last_message_preview || '';
                         const cleanPreview =
@@ -377,14 +492,23 @@ export default function ConversationList({
                             <button
                                 key={conv.id}
                                 type="button"
-                                onClick={() => onSelect(conv)}
+                                onClick={() => {
+                                    if (bulkMode) {
+                                        toggleBulkSelection(conv.id);
+                                    } else {
+                                        onSelect(conv);
+                                    }
+                                }}
                                 className={cn(
                                     'relative flex w-full items-start gap-3 px-3.5 py-3 text-left transition-colors hover:bg-muted/45',
                                     isSelected && 'bg-emerald-500/[0.08] hover:bg-emerald-500/[0.08]',
+                                    bulkMode && isChecked && 'bg-emerald-500/12',
                                     !isSelected &&
+                                        !isChecked &&
                                         sla.level === 'critical' &&
                                         'bg-rose-500/[0.045] hover:bg-rose-500/[0.08]',
                                     !isSelected &&
+                                        !isChecked &&
                                         sla.level === 'warning' &&
                                         'bg-amber-500/[0.03] hover:bg-amber-500/[0.06]',
                                 )}
@@ -396,6 +520,19 @@ export default function ConversationList({
                                 ) : sla.level === 'warning' ? (
                                     <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-amber-500/80" />
                                 ) : null}
+
+                                {bulkMode && (
+                                    <span
+                                        className="pt-2.5"
+                                        onClick={(e) => e.stopPropagation()}
+                                    >
+                                        <Checkbox
+                                            checked={isChecked}
+                                            onCheckedChange={() => toggleBulkSelection(conv.id)}
+                                            aria-label={`Seleccionar ${contactTitle}`}
+                                        />
+                                    </span>
+                                )}
 
                                 {/* Avatar circular */}
                                 <div className="relative shrink-0 pt-0.5">
@@ -510,6 +647,102 @@ export default function ConversationList({
                     })
                 )}
             </div>
+
+            {/* Barra de acciones en lote cuando hay chats marcados */}
+            {bulkMode && selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-card px-3 py-2.5 shadow-sm">
+                    <Popover>
+                        <PopoverTrigger asChild>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={bulkBusy}
+                                className="h-8 gap-1.5 px-2.5 text-xs"
+                            >
+                                <UserPlus className="size-3.5" />
+                                Reasignar
+                            </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" className="w-56 space-y-1 p-1.5">
+                            <button
+                                type="button"
+                                className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-muted"
+                                onClick={() =>
+                                    runBulkAction({ action: 'assign', assigned_user_id: null })
+                                }
+                            >
+                                Sin asignar (liberar)
+                            </button>
+                            {agents.map((ag) => (
+                                <button
+                                    key={ag.id}
+                                    type="button"
+                                    className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-muted"
+                                    onClick={() =>
+                                        runBulkAction({
+                                            action: 'assign',
+                                            assigned_user_id: ag.id,
+                                        })
+                                    }
+                                >
+                                    <span className="truncate">{ag.name}</span>
+                                </button>
+                            ))}
+                        </PopoverContent>
+                    </Popover>
+
+                    <Popover>
+                        <PopoverTrigger asChild>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={bulkBusy || tags.length === 0}
+                                className="h-8 gap-1.5 px-2.5 text-xs"
+                            >
+                                <TagIcon className="size-3.5" />
+                                Etiquetar
+                            </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="center" className="w-60 space-y-1 p-2">
+                            <p className="px-1.5 pb-1 text-[11px] font-semibold text-muted-foreground">
+                                Añadir etiqueta en lote
+                            </p>
+                            {tags.map((tag) => (
+                                <button
+                                    key={tag.id}
+                                    type="button"
+                                    className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs hover:bg-muted"
+                                    onClick={() =>
+                                        runBulkAction({ action: 'add_tag', tag_id: tag.id })
+                                    }
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <span
+                                            className="size-2.5 rounded-full"
+                                            style={{ backgroundColor: tag.color }}
+                                        />
+                                        {tag.name}
+                                    </span>
+                                    <Check className="size-3 text-muted-foreground" />
+                                </button>
+                            ))}
+                        </PopoverContent>
+                    </Popover>
+
+                    <Button
+                        type="button"
+                        size="sm"
+                        disabled={bulkBusy}
+                        className="h-8 gap-1.5 bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700"
+                        onClick={() => runBulkAction({ action: 'status', status: 'resolved' })}
+                    >
+                        <CheckCircle2 className="size-3.5" />
+                        Resolver ({selectedIds.length})
+                    </Button>
+                </div>
+            )}
         </div>
     );
 }

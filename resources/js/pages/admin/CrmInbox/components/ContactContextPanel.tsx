@@ -41,6 +41,9 @@ import { formatPhoneDisplay, getAvatarClasses, getInitials } from '../utils';
 
 interface ContactContextPanelProps {
     contact: CrmContact | null;
+    conversationId?: number | null;
+    sucursalId?: number | null;
+    inboundPhotosCount?: number;
     fixSaleContext: FixSaleContextData | null;
     loadingContext: boolean;
     currencySymbol?: string;
@@ -76,6 +79,9 @@ const TAG_SWATCHES = [
 
 export default function ContactContextPanel({
     contact,
+    conversationId = null,
+    sucursalId = null,
+    inboundPhotosCount = 0,
     fixSaleContext,
     loadingContext,
     currencySymbol = '$',
@@ -148,7 +154,9 @@ export default function ContactContextPanel({
         Boolean(contact.custom_fields?.cotizacion_falla);
 
     const createOrderHref = `/admin/reparaciones/create?crm_contact_id=${contact.id}${
-        fixSaleContext?.cliente?.id ? `&cliente_id=${fixSaleContext.cliente.id}` : ''
+        conversationId ? `&crm_conversation_id=${conversationId}` : ''
+    }${fixSaleContext?.cliente?.id ? `&cliente_id=${fixSaleContext.cliente.id}` : ''}${
+        sucursalId ? `&sucursal_id=${sucursalId}` : ''
     }`;
 
     const handleCopyPhone = () => {
@@ -350,16 +358,31 @@ export default function ContactContextPanel({
 
                 {/* Acciones rápidas holgadas */}
                 <div className="grid grid-cols-2 gap-2">
-                    <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                    <Button
+                        asChild
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-xs"
+                        title={
+                            inboundPhotosCount > 0
+                                ? `Crear orden prellenada con el cliente y ${inboundPhotosCount} foto(s) enviadas por WhatsApp`
+                                : 'Crear orden de reparación prellenada con los datos de este cliente'
+                        }
+                    >
                         <Link href={createOrderHref}>
-                            <Wrench className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                            Nueva Orden
+                            <Wrench className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            <span className="truncate">Pre-orden</span>
+                            {inboundPhotosCount > 0 && (
+                                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500/15 px-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                    {Math.min(4, inboundPhotosCount)}📷
+                                </span>
+                            )}
                         </Link>
                     </Button>
                     <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
                         <Link href="/admin/ventas/terminal">
-                            <Wallet className="size-3.5 text-sky-600 dark:text-sky-400" />
-                            Abrir POS
+                            <Wallet className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                            <span>Abrir POS</span>
                         </Link>
                     </Button>
                 </div>

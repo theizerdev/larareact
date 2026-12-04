@@ -8,12 +8,16 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::get('/', [CrmInboxController::class, 'index'])->name('index');
         Route::get('/api/conversations', [CrmInboxController::class, 'conversations'])->name('conversations');
         Route::post('/api/conversations', [CrmInboxController::class, 'startConversation'])->name('conversations.start');
+        Route::post('/api/conversations/bulk-update', [CrmInboxController::class, 'bulkUpdateConversations'])->name('conversations.bulk-update');
         Route::patch('/api/conversations/{conversation}', [CrmInboxController::class, 'updateConversation'])->name('conversations.update');
         Route::get('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'messages'])->name('conversations.messages');
         Route::post('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'sendMessage'])->name('conversations.send');
         Route::post('/api/conversations/{conversation}/send-document', [CrmInboxController::class, 'sendDocument'])->name('conversations.send-document');
+        Route::post('/api/conversations/{conversation}/send-location', [CrmInboxController::class, 'sendLocation'])->name('conversations.send-location');
         Route::post('/api/conversations/{conversation}/scheduled-messages', [CrmInboxController::class, 'storeScheduledMessage'])->name('conversations.scheduled.store');
         Route::delete('/api/scheduled-messages/{scheduledMessage}', [CrmInboxController::class, 'cancelScheduledMessage'])->name('scheduled.cancel');
+        Route::post('/api/messages/{message}/react', [CrmInboxController::class, 'reactToMessage'])->name('messages.react');
+        Route::post('/api/messages/{message}/forward', [CrmInboxController::class, 'forwardMessage'])->name('messages.forward');
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');

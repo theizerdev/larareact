@@ -55,6 +55,40 @@ class NeonizeChannelAdapter implements ChannelAdapterInterface
         return $this->normalizeResponse($res, $wa->getInstanceName(), $sync);
     }
 
+    public function sendReaction(
+        int $empresaId,
+        ?int $sucursalId,
+        string $phone,
+        string $targetMessageId,
+        string $emoji,
+        bool $targetFromMe = false,
+        array $options = []
+    ): array {
+        $wa = $this->resolveService($empresaId, $sucursalId);
+        $instance = $options['instance'] ?? null;
+
+        return $wa->sendReaction($phone, $targetMessageId, $emoji, $targetFromMe, $instance);
+    }
+
+    public function sendLocation(
+        int $empresaId,
+        ?int $sucursalId,
+        string $phone,
+        float $latitude,
+        float $longitude,
+        string $name = '',
+        string $address = '',
+        array $options = []
+    ): array {
+        $wa = $this->resolveService($empresaId, $sucursalId);
+        $instance = $options['instance'] ?? null;
+        $url = $options['url'] ?? null;
+
+        $res = $wa->sendLocation($phone, $latitude, $longitude, $name, $address, $url, $instance);
+
+        return $this->normalizeResponse($res, $wa->getInstanceName(), true);
+    }
+
     public function getHealth(int $empresaId, ?int $sucursalId): array
     {
         $wa = $this->resolveService($empresaId, $sucursalId);

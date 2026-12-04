@@ -12,6 +12,7 @@ class CrmMessage extends CrmInboxModel
     public const DIRECTION_INBOUND = 'inbound';
     public const DIRECTION_OUTBOUND = 'outbound';
     public const DIRECTION_INTERNAL_NOTE = 'internal_note';
+    public const DIRECTION_SYSTEM = 'system';
 
     protected $fillable = [
         'conversation_id',

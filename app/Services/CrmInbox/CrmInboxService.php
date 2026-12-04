@@ -6,6 +6,7 @@ use App\Events\CrmInbox\CrmConversationUpdated;
 use App\Events\CrmInbox\CrmMessageReceived;
 use App\Events\CrmInbox\CrmMessageSent;
 use App\Events\CrmInbox\CrmMessageStatusUpdated;
+use App\Events\CrmInbox\CrmMessageUpdated;
 use App\Jobs\DispatchCrmWebhookJob;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmBotSetting;
@@ -114,7 +115,7 @@ class CrmInboxService
         }
 
         $mediaType = (string) ($data['media_type'] ?? (! empty($data['is_media']) ? 'document' : 'text'));
-        if (! in_array($mediaType, ['text', 'image', 'document', 'audio'], true)) {
+        if (! in_array($mediaType, ['text', 'image', 'document', 'audio', 'location'], true)) {
             $mediaType = 'document';
         }
         $mediaMime = ! empty($data['mime_type']) ? (string) $data['mime_type'] : null;
@@ -165,14 +166,26 @@ class CrmInboxService
         if ($instance !== '' && empty($conversation->instance_name)) {
             $convUpdates['instance_name'] = $instance;
         }
+        $roundRobinAgentId = null;
         if ($conversation->assigned_user_id === null) {
             $autoAssignedId = $this->resolveRoundRobinAgentId($empresaId, $sucursalId);
             if ($autoAssignedId !== null) {
                 $convUpdates['assigned_user_id'] = $autoAssignedId;
+                $roundRobinAgentId = $autoAssignedId;
             }
         }
         $conversation->update($convUpdates);
         $conversation->refresh();
+
+        if ($roundRobinAgentId !== null) {
+            $assignedName = User::query()->where('id', $roundRobinAgentId)->value('name') ?: ('Asesor #' . $roundRobinAgentId);
+            $this->recordSystemEvent(
+                $conversation,
+                "Asignado automáticamente a {$assignedName} por Round-Robin",
+                null,
+                ['event_type' => 'round_robin', 'assigned_user_id' => $roundRobinAgentId]
+            );
+        }
 
         $this->safeDispatchEvent(new CrmMessageReceived($message, $conversation));
 
@@ -438,6 +451,7 @@ class CrmInboxService
             'audio_duration' => $audioDuration > 0 ? $audioDuration : null,
             'document_source' => $options['document_source'] ?? null,
             'scheduled_message_id' => ! empty($options['scheduled_message_id']) ? (int) $options['scheduled_message_id'] : null,
+            'is_forwarded' => ! empty($options['is_forwarded']) ? true : null,
         ]);
 
         $message = CrmMessage::create([
@@ -510,6 +524,319 @@ class CrmInboxService
                 'created_at' => $message->created_at?->toIso8601String(),
             ],
         ]);
+
+        return $message->load([
+            'sender:id,name',
+            'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+        ]);
+    }
+
+    /**
+     * Registra un evento interno discreto en la línea de tiempo del chat (sin enviarlo por WhatsApp).
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    public function recordSystemEvent(
+        CrmConversation $conversation,
+        string $body,
+        ?int $actorUserId = null,
+        array $meta = []
+    ): CrmMessage {
+        $message = CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'direction' => CrmMessage::DIRECTION_SYSTEM,
+            'sender_user_id' => $actorUserId,
+            'message_type' => 'system_event',
+            'body' => trim($body),
+            'status' => 'sent',
+            'metadata' => $meta !== [] ? $meta : null,
+        ]);
+
+        $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
+
+        return $message->load([
+            'sender:id,name',
+            'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+        ]);
+    }
+
+    /**
+     * Agrega, actualiza o quita una reacción emoji de un asesor sobre un mensaje.
+     *
+     * @return array{message: CrmMessage, whatsapp_result: ?array<string, mixed>}
+     */
+    public function reactToMessage(CrmMessage $message, string $emoji, ?User $actor = null): array
+    {
+        $message->loadMissing('conversation.contact');
+        $conversation = $message->conversation;
+        $contact = $conversation?->contact;
+        $cleanEmoji = trim($emoji);
+
+        $meta = $message->metadata ?? [];
+        $reactions = is_array($meta['reactions'] ?? null) ? array_values($meta['reactions']) : [];
+        $actorId = $actor?->id ? (int) $actor->id : 0;
+
+        $existingIndex = null;
+        $existingSame = false;
+        foreach ($reactions as $idx => $item) {
+            if (($item['by'] ?? null) === 'agent' && (int) ($item['user_id'] ?? 0) === $actorId) {
+                $existingIndex = $idx;
+                $existingSame = ($item['emoji'] ?? '') === $cleanEmoji;
+                break;
+            }
+        }
+
+        $effectiveEmoji = $cleanEmoji;
+        if ($cleanEmoji === '' || $existingSame) {
+            if ($existingIndex !== null) {
+                array_splice($reactions, $existingIndex, 1);
+            }
+            $effectiveEmoji = '';
+        } else {
+            $entry = [
+                'emoji' => $cleanEmoji,
+                'by' => 'agent',
+                'user_id' => $actorId > 0 ? $actorId : null,
+                'name' => $actor?->name ?: 'Asesor',
+            ];
+            if ($existingIndex !== null) {
+                $reactions[$existingIndex] = $entry;
+            } else {
+                $reactions[] = $entry;
+            }
+        }
+
+        if ($reactions === []) {
+            unset($meta['reactions']);
+        } else {
+            $meta['reactions'] = $reactions;
+        }
+
+        $message->update(['metadata' => $meta !== [] ? $meta : null]);
+
+        $waRes = null;
+        if (
+            $conversation &&
+            $contact &&
+            ! empty($message->external_message_id) &&
+            in_array($message->direction, [CrmMessage::DIRECTION_INBOUND, CrmMessage::DIRECTION_OUTBOUND], true)
+        ) {
+            $waRes = $this->channelAdapter->sendReaction(
+                $conversation->empresa_id,
+                $conversation->sucursal_id,
+                $contact->phone,
+                (string) $message->external_message_id,
+                $effectiveEmoji,
+                $message->direction === CrmMessage::DIRECTION_OUTBOUND,
+                ['instance' => $conversation->instance_name]
+            );
+        }
+
+        if ($conversation) {
+            $this->safeDispatchEvent(new CrmMessageUpdated($message->fresh(), $conversation));
+        }
+
+        return [
+            'message' => $message->fresh([
+                'sender:id,name',
+                'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+            ]),
+            'whatsapp_result' => $waRes,
+        ];
+    }
+
+    /**
+     * Sincroniza una reacción entrante enviada por el cliente desde WhatsApp.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function handleInboundReaction(array $data, ?Sucursal $sucursal = null): ?CrmMessage
+    {
+        $instance = (string) ($data['instance'] ?? '');
+        if (! $sucursal && $instance !== '') {
+            $sucursal = Sucursal::withoutGlobalScopes()
+                ->where('whatsapp_instance', $instance)
+                ->first();
+        }
+
+        $empresaId = $sucursal?->empresa_id ?? (isset($data['empresa_id']) ? (int) $data['empresa_id'] : null);
+        $targetExternalId = trim((string) ($data['target_message_id'] ?? ''));
+
+        if (! $empresaId || $targetExternalId === '') {
+            return null;
+        }
+
+        $message = CrmMessage::query()
+            ->with('conversation.contact')
+            ->where('external_message_id', $targetExternalId)
+            ->whereHas('conversation', fn ($q) => $q->where('empresa_id', $empresaId))
+            ->first();
+
+        if (! $message) {
+            return null;
+        }
+
+        $emoji = trim((string) ($data['emoji'] ?? ''));
+        $meta = $message->metadata ?? [];
+        $reactions = is_array($meta['reactions'] ?? null) ? array_values($meta['reactions']) : [];
+
+        $existingIndex = null;
+        foreach ($reactions as $idx => $item) {
+            if (($item['by'] ?? null) === 'customer') {
+                $existingIndex = $idx;
+                break;
+            }
+        }
+
+        if ($emoji === '') {
+            if ($existingIndex !== null) {
+                array_splice($reactions, $existingIndex, 1);
+            }
+        } else {
+            $entry = [
+                'emoji' => $emoji,
+                'by' => 'customer',
+                'name' => $message->conversation?->contact?->name ?: ($data['push_name'] ?? 'Cliente'),
+            ];
+            if ($existingIndex !== null) {
+                $reactions[$existingIndex] = $entry;
+            } else {
+                $reactions[] = $entry;
+            }
+        }
+
+        if ($reactions === []) {
+            unset($meta['reactions']);
+        } else {
+            $meta['reactions'] = $reactions;
+        }
+
+        $message->update(['metadata' => $meta !== [] ? $meta : null]);
+
+        if ($message->conversation) {
+            $this->safeDispatchEvent(new CrmMessageUpdated($message->fresh(), $message->conversation));
+        }
+
+        return $message->fresh();
+    }
+
+    /**
+     * Reenvía un mensaje existente (texto o adjunto) a otra conversación.
+     */
+    public function forwardMessage(
+        CrmMessage $sourceMessage,
+        CrmConversation $targetConversation,
+        ?int $senderUserId = null
+    ): CrmMessage {
+        $options = ['is_forwarded' => true];
+        $body = (string) ($sourceMessage->body ?? '');
+
+        if (! empty($sourceMessage->media_path) && Storage::disk('public')->exists($sourceMessage->media_path)) {
+            $options['stored_media_path'] = $sourceMessage->media_path;
+            $options['media_filename'] = $sourceMessage->media_filename;
+            $options['media_mime'] = $sourceMessage->media_mime;
+            $options['media_type'] = $sourceMessage->message_type;
+            if ($body === (string) ($sourceMessage->media_filename ?? '')) {
+                $body = '';
+            }
+        } elseif (! empty($sourceMessage->metadata['media_url_external'])) {
+            $options['media_url'] = (string) $sourceMessage->metadata['media_url_external'];
+            $options['media_filename'] = $sourceMessage->media_filename;
+            $options['media_mime'] = $sourceMessage->media_mime;
+            $options['media_type'] = $sourceMessage->message_type;
+        }
+
+        return $this->sendMessage($targetConversation, $body, $senderUserId, $options);
+    }
+
+    /**
+     * Envía la ubicación/mapa de la sucursal en 1 clic por WhatsApp (pin nativo o enlace Google Maps).
+     */
+    public function sendBranchLocation(
+        CrmConversation $conversation,
+        Sucursal $sucursal,
+        ?int $senderUserId = null
+    ): CrmMessage {
+        $conversation->loadMissing(['contact', 'sucursal']);
+        $contact = $conversation->contact;
+
+        $lat = $sucursal->latitud !== null ? (float) $sucursal->latitud : null;
+        $lng = $sucursal->longitud !== null ? (float) $sucursal->longitud : null;
+        $hasCoords = $lat !== null && $lng !== null && ($lat != 0.0 || $lng != 0.0);
+        $address = trim((string) ($sucursal->direccion ?? ''));
+        $branchName = trim((string) ($sucursal->nombre ?: 'Nuestra sucursal'));
+
+        if (! $hasCoords && $address === '') {
+            throw new \InvalidArgumentException('Esta sucursal aún no tiene dirección ni coordenadas GPS configuradas.');
+        }
+
+        $mapsUrl = $hasCoords
+            ? "https://maps.google.com/?q={$lat},{$lng}"
+            : ('https://www.google.com/maps/search/?api=1&query=' . urlencode($address));
+
+        $textLines = ["📍 *{$branchName}*"];
+        if ($address !== '') {
+            $textLines[] = $address;
+        }
+        $textLines[] = $mapsUrl;
+        $displayBody = implode("\n", $textLines);
+
+        if ($hasCoords) {
+            $result = $this->channelAdapter->sendLocation(
+                $conversation->empresa_id,
+                $conversation->sucursal_id ?? $sucursal->id,
+                $contact->phone,
+                $lat,
+                $lng,
+                $branchName,
+                $address,
+                ['instance' => $conversation->instance_name, 'url' => $mapsUrl]
+            );
+        } else {
+            $result = $this->channelAdapter->sendText(
+                $conversation->empresa_id,
+                $conversation->sucursal_id ?? $sucursal->id,
+                $contact->phone,
+                $displayBody,
+                ['instance' => $conversation->instance_name, 'sync' => true]
+            );
+        }
+
+        $message = CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'whatsapp_message_id' => $result['whatsapp_message_id'] ?? null,
+            'external_message_id' => $result['external_message_id'] ?? null,
+            'direction' => CrmMessage::DIRECTION_OUTBOUND,
+            'sender_user_id' => $senderUserId,
+            'message_type' => 'location',
+            'body' => $displayBody,
+            'status' => $result['status'] ?? 'sent',
+            'metadata' => array_filter([
+                'error' => $result['error'] ?? null,
+                'location' => [
+                    'sucursal_id' => $sucursal->id,
+                    'name' => $branchName,
+                    'address' => $address,
+                    'latitude' => $lat,
+                    'longitude' => $lng,
+                    'maps_url' => $mapsUrl,
+                ],
+            ]),
+        ]);
+
+        $convUpdates = [
+            'last_message_preview' => "📍 Ubicación: {$branchName}",
+            'last_message_at' => now(),
+        ];
+        if ($senderUserId !== null) {
+            $convUpdates['unread_count'] = 0;
+            $convUpdates['last_agent_reply_at'] = now();
+        }
+        $conversation->update($convUpdates);
+        $contact->update(['last_interaction_at' => now()]);
+        $conversation->refresh();
+
+        $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
 
         return $message->load([
             'sender:id,name',

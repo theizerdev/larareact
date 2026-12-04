@@ -9,9 +9,13 @@ import {
     ChevronUp,
     Clock,
     Download,
+    ExternalLink,
     Eye,
     FileText,
+    Forward,
+    History,
     Loader2,
+    MapPin,
     MessageSquare,
     MessageSquarePlus,
     Mic,
@@ -20,10 +24,13 @@ import {
     Paperclip,
     PauseCircle,
     Reply,
+    Search,
     Send,
+    SmilePlus,
     StickyNote,
     Tag as TagIcon,
     Trash2,
+    Upload,
     Wrench,
     X,
     Zap,
@@ -31,7 +38,16 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
     Popover,
     PopoverContent,
@@ -50,10 +66,12 @@ import type {
     CrmAgent,
     CrmConversation,
     CrmMessage,
+    CrmMessageReaction,
     CrmPresenceMember,
     CrmQuickReply,
     CrmReplyPreview,
     CrmScheduledMessage,
+    CrmSucursal,
     CrmTag,
     FixSaleWhatsAppTemplate,
 } from '../types';
@@ -70,8 +88,10 @@ import {
 
 interface ChatPanelProps {
     conversation: CrmConversation | null;
+    conversations?: CrmConversation[];
     messages: CrmMessage[];
     agents: CrmAgent[];
+    sucursales?: CrmSucursal[];
     tags: CrmTag[];
     quickReplies: CrmQuickReply[];
     whatsappTemplates?: FixSaleWhatsAppTemplate[];
@@ -93,6 +113,12 @@ interface ChatPanelProps {
         replyToMessageId?: number | null;
     }) => Promise<boolean>;
     onCancelScheduledMessage?: (id: number) => Promise<void>;
+    onReactToMessage?: (messageId: number, emoji: string) => Promise<void>;
+    onForwardMessage?: (
+        messageId: number,
+        target: { targetConversationId?: number; phone?: string; sucursalId?: number | null },
+    ) => Promise<boolean>;
+    onSendLocation?: (sucursalId?: number | null) => Promise<boolean>;
     onSendMessage: (payload: {
         body: string;
         isInternalNote: boolean;
@@ -107,6 +133,57 @@ interface ChatPanelProps {
         tag_ids?: number[];
         bot_paused?: boolean;
     }) => Promise<void>;
+}
+
+const QUICK_REACTIONS = ['👍', '❤️', '✅', '🙏', '🔥'];
+
+const ACCEPTED_DROP_PREFIXES = ['image/', 'audio/', 'application/pdf'];
+const ACCEPTED_DROP_EXTS = ['.doc', '.docx', '.xls', '.xlsx', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ogg', '.mp3', '.m4a', '.wav'];
+
+function isAcceptedChatFile(file: File): boolean {
+    if (ACCEPTED_DROP_PREFIXES.some((prefix) => file.type.startsWith(prefix))) {
+        return true;
+    }
+
+    const lowerName = file.name.toLowerCase();
+
+    return ACCEPTED_DROP_EXTS.some((ext) => lowerName.endsWith(ext));
+}
+
+function summarizeReactions(reactions: CrmMessageReaction[]): {
+    emoji: string;
+    count: number;
+    names: string[];
+    includesAgent: boolean;
+}[] {
+    const map = new Map<string, { emoji: string; count: number; names: string[]; includesAgent: boolean }>();
+
+    reactions.forEach((item) => {
+        if (!item?.emoji) {
+            return;
+        }
+
+        const current = map.get(item.emoji) ?? {
+            emoji: item.emoji,
+            count: 0,
+            names: [],
+            includesAgent: false,
+        };
+
+        current.count += 1;
+
+        if (item.name) {
+            current.names.push(item.name);
+        }
+
+        if (item.by === 'agent') {
+            current.includesAgent = true;
+        }
+
+        map.set(item.emoji, current);
+    });
+
+    return Array.from(map.values());
 }
 
 const STATUS_DOT: Record<ConversationStatus, string> = {
@@ -155,7 +232,7 @@ function formatDuration(seconds: number): string {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function formatReplySnippet(reply: CrmReplyPreview): string {
+function formatReplySnippet(reply: CrmReplyPreview | CrmMessage): string {
     if (reply.body?.trim()) {
         return stripWhatsAppMarkdown(reply.body).slice(0, 120);
     }
@@ -166,6 +243,10 @@ function formatReplySnippet(reply: CrmReplyPreview): string {
 
     if (reply.message_type === 'audio') {
         return 'Nota de voz';
+    }
+
+    if (reply.message_type === 'location') {
+        return 'Ubicación compartida';
     }
 
     if (reply.message_type === 'document') {
@@ -183,8 +264,10 @@ function toLocalDateTimeInput(date: Date): string {
 
 export default function ChatPanel({
     conversation,
+    conversations = [],
     messages,
     agents,
+    sucursales = [],
     tags,
     quickReplies,
     whatsappTemplates = [],
@@ -202,12 +285,16 @@ export default function ChatPanel({
     scheduledMessages = [],
     onScheduleMessage,
     onCancelScheduledMessage,
+    onReactToMessage,
+    onForwardMessage,
+    onSendLocation,
     onSendMessage,
     onUpdateConversation,
 }: ChatPanelProps) {
     const [body, setBody] = useState('');
     const [isInternalNote, setIsInternalNote] = useState(false);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
+    const [selectedFilePreviewUrl, setSelectedFilePreviewUrl] = useState<string | null>(null);
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
     const [appliedExternalDraft, setAppliedExternalDraft] = useState<string | null>(null);
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -219,6 +306,13 @@ export default function ChatPanel({
     const [scheduleDateTime, setScheduleDateTime] = useState('');
     const [scheduling, setScheduling] = useState(false);
     const [scheduledExpanded, setScheduledExpanded] = useState(false);
+    const [isDraggingFile, setIsDraggingFile] = useState(false);
+    const [openReactionMsgId, setOpenReactionMsgId] = useState<number | null>(null);
+    const [forwardingMessage, setForwardingMessage] = useState<CrmMessage | null>(null);
+    const [forwardSearch, setForwardSearch] = useState('');
+    const [forwardPhone, setForwardPhone] = useState('');
+    const [forwardingBusy, setForwardingBusy] = useState(false);
+    const [sendingLocation, setSendingLocation] = useState(false);
     const [prevConvId, setPrevConvId] = useState<number | null>(conversation?.id ?? null);
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -230,6 +324,29 @@ export default function ChatPanel({
     const recordingTimerRef = useRef<number | null>(null);
     const recordingSecondsRef = useRef<number>(0);
     const cancelRecordingRef = useRef<boolean>(false);
+    const dragDepthRef = useRef<number>(0);
+    const previewUrlRef = useRef<string | null>(null);
+
+    const attachSelectedFile = (file: File | null) => {
+        if (previewUrlRef.current) {
+            URL.revokeObjectURL(previewUrlRef.current);
+            previewUrlRef.current = null;
+        }
+
+        if (file && file.type.startsWith('image/')) {
+            const url = URL.createObjectURL(file);
+            previewUrlRef.current = url;
+            setSelectedFilePreviewUrl(url);
+        } else {
+            setSelectedFilePreviewUrl(null);
+        }
+
+        setSelectedFile(file);
+
+        if (file) {
+            setIsInternalNote(false);
+        }
+    };
 
     const canRecordAudio =
         typeof window !== 'undefined' &&
@@ -257,6 +374,11 @@ export default function ChatPanel({
         return () => {
             cancelRecordingRef.current = true;
             cleanupAudioResources();
+
+            if (previewUrlRef.current) {
+                URL.revokeObjectURL(previewUrlRef.current);
+                previewUrlRef.current = null;
+            }
         };
     }, []);
 
@@ -442,12 +564,126 @@ export default function ChatPanel({
 
         if (ok) {
             setBody('');
-            setSelectedFile(null);
+            attachSelectedFile(null);
             setReplyingTo(null);
 
             if (fileInputRef.current) {
                 fileInputRef.current.value = '';
             }
+        }
+    };
+
+    const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        const items = Array.from(e.clipboardData?.items ?? []);
+        const fileItem = items.find((item) => item.kind === 'file');
+        const directFile = fileItem?.getAsFile() ?? e.clipboardData?.files?.[0] ?? null;
+
+        if (!directFile || !isAcceptedChatFile(directFile)) {
+            return;
+        }
+
+        e.preventDefault();
+
+        const ext = directFile.type.includes('png')
+            ? 'png'
+            : directFile.type.includes('jpeg') || directFile.type.includes('jpg')
+              ? 'jpg'
+              : directFile.type.includes('webp')
+                ? 'webp'
+                : 'bin';
+        const namedFile =
+            directFile.name && directFile.name !== 'image.png'
+                ? directFile
+                : new File([directFile], `captura_${Date.now()}.${ext}`, {
+                      type: directFile.type || 'image/png',
+                  });
+
+        attachSelectedFile(namedFile);
+    };
+
+    const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+        if (!e.dataTransfer?.types?.includes('Files')) {
+            return;
+        }
+
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDraggingFile(true);
+    };
+
+    const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+        if (!e.dataTransfer?.types?.includes('Files')) {
+            return;
+        }
+
+        e.preventDefault();
+    };
+
+    const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+        if (!e.dataTransfer?.types?.includes('Files')) {
+            return;
+        }
+
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+
+        if (dragDepthRef.current === 0) {
+            setIsDraggingFile(false);
+        }
+    };
+
+    const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDraggingFile(false);
+
+        const dropped = e.dataTransfer?.files?.[0] ?? null;
+
+        if (!dropped || !isAcceptedChatFile(dropped)) {
+            return;
+        }
+
+        attachSelectedFile(dropped);
+        requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+        });
+    };
+
+    const handleQuickLocationSend = async (branchId?: number | null) => {
+        if (!onSendLocation || sendingLocation) {
+            return;
+        }
+
+        setSendingLocation(true);
+
+        try {
+            await onSendLocation(branchId);
+        } finally {
+            setSendingLocation(false);
+        }
+    };
+
+    const handleForwardSubmit = async (target: {
+        targetConversationId?: number;
+        phone?: string;
+        sucursalId?: number | null;
+    }) => {
+        if (!forwardingMessage || !onForwardMessage || forwardingBusy) {
+            return;
+        }
+
+        setForwardingBusy(true);
+
+        try {
+            const ok = await onForwardMessage(forwardingMessage.id, target);
+
+            if (ok) {
+                setForwardingMessage(null);
+                setForwardSearch('');
+                setForwardPhone('');
+            }
+        } finally {
+            setForwardingBusy(false);
         }
     };
 
@@ -568,8 +804,49 @@ export default function ChatPanel({
         onUpdateConversation({ tag_ids: nextIds });
     };
 
+    const defaultLocationSucursal =
+        sucursales.find((s) => s.id === conversation.sucursal_id) ?? sucursales[0] ?? null;
+
+    const forwardCandidates = conversations.filter((c) => {
+        if (c.id === conversation.id) {
+            return false;
+        }
+
+        const term = forwardSearch.trim().toLowerCase();
+
+        if (!term) {
+            return true;
+        }
+
+        const cName = (c.contact?.name ?? '').toLowerCase();
+        const cPhone = (c.contact?.phone ?? '').toLowerCase();
+
+        return cName.includes(term) || cPhone.includes(term);
+    });
+
     return (
-        <div className="flex h-full min-w-0 flex-col bg-background">
+        <div
+            className="relative flex h-full min-w-0 flex-col bg-background"
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+        >
+            {isDraggingFile && (
+                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-background/80 p-6 backdrop-blur-xs">
+                    <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-emerald-500 bg-card/95 px-8 py-7 text-center shadow-lg">
+                        <div className="flex size-12 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                            <Upload className="size-6" />
+                        </div>
+                        <p className="text-sm font-semibold text-foreground">
+                            Suelta el archivo para enviarlo al chat
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                            Imágenes, capturas, PDF, audio o documentos Office
+                        </p>
+                    </div>
+                </div>
+            )}
             {/* Cabecera limpia y ordenada */}
             <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-2.5">
                 <div className="flex min-w-0 items-center gap-3">
@@ -807,6 +1084,8 @@ export default function ChatPanel({
                     </div>
                 ) : (
                     messages.map((msg, index) => {
+                        const isSystemEvent =
+                            msg.direction === 'system' || msg.message_type === 'system_event';
                         const isNote = msg.direction === 'internal_note';
                         const isOutbound = msg.direction === 'outbound';
                         const mediaSrc =
@@ -826,7 +1105,113 @@ export default function ChatPanel({
                             (msg.message_type === 'image' ||
                                 msg.message_type === 'audio' ||
                                 msg.message_type === 'document');
-                        const hasVisibleContent = Boolean(msg.body?.trim()) || hasMedia;
+                        const locationMeta =
+                            msg.message_type === 'location' &&
+                            msg.metadata?.location &&
+                            typeof msg.metadata.location === 'object'
+                                ? (msg.metadata.location as {
+                                      name?: string;
+                                      address?: string;
+                                      maps_url?: string;
+                                  })
+                                : null;
+                        const rawReactions = Array.isArray(msg.metadata?.reactions)
+                            ? (msg.metadata.reactions as CrmMessageReaction[])
+                            : [];
+                        const reactionBadges = summarizeReactions(rawReactions);
+                        const hasVisibleContent =
+                            Boolean(msg.body?.trim()) || hasMedia || Boolean(locationMeta);
+
+                        if (isSystemEvent) {
+                            return (
+                                <React.Fragment key={msg.id}>
+                                    {showDateDivider && (
+                                        <div className="flex justify-center py-2">
+                                            <span className="rounded-full border bg-card/90 px-3 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs">
+                                                {formatDateSeparator(msg.created_at)}
+                                            </span>
+                                        </div>
+                                    )}
+                                    <div className="flex justify-center py-1">
+                                        <span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/55 px-3 py-0.5 text-[11px] text-muted-foreground">
+                                            <History className="size-3 shrink-0 opacity-75" />
+                                            <span>{msg.body}</span>
+                                            <span className="opacity-65 tabular-nums">
+                                                · {timeLabel}
+                                            </span>
+                                        </span>
+                                    </div>
+                                </React.Fragment>
+                            );
+                        }
+
+                        const renderHoverTools = () => (
+                            <div className="mb-1 flex shrink-0 items-center gap-0.5 rounded-full border border-border/60 bg-card/95 px-1 py-0.5 opacity-0 shadow-xs transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setReplyingTo(msg);
+                                        setIsInternalNote(false);
+                                        textareaRef.current?.focus();
+                                    }}
+                                    className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                    title="Responder citando este mensaje"
+                                    aria-label="Responder citando este mensaje"
+                                >
+                                    <Reply className="size-3.5" />
+                                </button>
+                                {onForwardMessage && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setForwardingMessage(msg)}
+                                        className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                        title="Reenviar este mensaje"
+                                        aria-label="Reenviar este mensaje"
+                                    >
+                                        <Forward className="size-3.5" />
+                                    </button>
+                                )}
+                                {onReactToMessage && (
+                                    <Popover
+                                        open={openReactionMsgId === msg.id}
+                                        onOpenChange={(open) =>
+                                            setOpenReactionMsgId(open ? msg.id : null)
+                                        }
+                                    >
+                                        <PopoverTrigger asChild>
+                                            <button
+                                                type="button"
+                                                className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                title="Reaccionar con emoji"
+                                                aria-label="Reaccionar con emoji"
+                                            >
+                                                <SmilePlus className="size-3.5" />
+                                            </button>
+                                        </PopoverTrigger>
+                                        <PopoverContent
+                                            side="top"
+                                            align="center"
+                                            className="flex w-auto items-center gap-1 rounded-full p-1"
+                                        >
+                                            {QUICK_REACTIONS.map((emoji) => (
+                                                <button
+                                                    key={emoji}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setOpenReactionMsgId(null);
+                                                        void onReactToMessage(msg.id, emoji);
+                                                    }}
+                                                    className="flex size-8 items-center justify-center rounded-full text-base transition-transform hover:scale-115 hover:bg-muted"
+                                                    aria-label={`Reaccionar ${emoji}`}
+                                                >
+                                                    {emoji}
+                                                </button>
+                                            ))}
+                                        </PopoverContent>
+                                    </Popover>
+                                )}
+                            </div>
+                        );
 
                         return (
                             <React.Fragment key={msg.id}>
@@ -840,49 +1225,58 @@ export default function ChatPanel({
 
                                 <div
                                     className={cn(
-                                        'group flex items-end gap-1.5',
+                                        'group flex flex-col gap-1',
                                         isNote
-                                            ? 'mx-auto w-full max-w-lg justify-center'
+                                            ? 'mx-auto w-full max-w-lg items-center'
                                             : isOutbound
-                                              ? 'ml-auto max-w-[82%] justify-end'
-                                              : 'mr-auto max-w-[82%] justify-start',
+                                              ? 'ml-auto max-w-[82%] items-end'
+                                              : 'mr-auto max-w-[82%] items-start',
                                     )}
                                 >
-                                    {!isNote && isOutbound && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setReplyingTo(msg);
-                                                setIsInternalNote(false);
-                                                textareaRef.current?.focus();
-                                            }}
-                                            className="mb-1 shrink-0 rounded-full p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover:opacity-100"
-                                            title="Responder citando este mensaje"
-                                            aria-label="Responder citando este mensaje"
-                                        >
-                                            <Reply className="size-3.5" />
-                                        </button>
-                                    )}
-
                                     <div
                                         className={cn(
-                                            'space-y-1.5 text-sm shadow-xs',
-                                            isNote
-                                                ? 'w-full rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-amber-950 dark:bg-amber-950/35 dark:text-amber-100'
-                                                : isOutbound
-                                                  ? 'rounded-2xl rounded-tr-sm bg-emerald-600 px-3.5 py-2.5 text-white dark:border dark:border-emerald-700/60 dark:bg-emerald-900/95 dark:text-emerald-50'
-                                                  : 'rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-foreground',
+                                            'flex items-end gap-1.5',
+                                            isNote && 'w-full justify-center',
+                                            isOutbound && 'justify-end',
                                         )}
                                     >
-                                        {isNote && (
-                                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                                <StickyNote className="size-3.5" />
-                                                <span>
-                                                    Nota interna
-                                                    {msg.sender?.name ? ` · ${msg.sender.name}` : ''}
-                                                </span>
-                                            </div>
-                                        )}
+                                        {!isNote && isOutbound && renderHoverTools()}
+
+                                        <div
+                                            className={cn(
+                                                'space-y-1.5 text-sm shadow-xs',
+                                                isNote
+                                                    ? 'w-full rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-amber-950 dark:bg-amber-950/35 dark:text-amber-100'
+                                                    : isOutbound
+                                                      ? 'rounded-2xl rounded-tr-sm bg-emerald-600 px-3.5 py-2.5 text-white dark:border dark:border-emerald-700/60 dark:bg-emerald-900/95 dark:text-emerald-50'
+                                                      : 'rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-foreground',
+                                            )}
+                                        >
+                                            {isNote && (
+                                                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                                    <StickyNote className="size-3.5" />
+                                                    <span>
+                                                        Nota interna
+                                                        {msg.sender?.name
+                                                            ? ` · ${msg.sender.name}`
+                                                            : ''}
+                                                    </span>
+                                                </div>
+                                            )}
+
+                                            {!isNote && Boolean(msg.metadata?.is_forwarded) && (
+                                                <div
+                                                    className={cn(
+                                                        'flex items-center gap-1 text-[10px] italic',
+                                                        isOutbound
+                                                            ? 'text-emerald-100/80'
+                                                            : 'text-muted-foreground',
+                                                    )}
+                                                >
+                                                    <Forward className="size-3" />
+                                                    <span>Reenviado</span>
+                                                </div>
+                                            )}
 
                                         {!isNote && isOutbound && Boolean(msg.metadata?.is_bot) && (
                                             <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-100/90">
@@ -1005,7 +1399,46 @@ export default function ChatPanel({
                                             </a>
                                         )}
 
-                                        {msg.body?.trim() ? (
+                                        {locationMeta ? (
+                                            <div
+                                                className={cn(
+                                                    'space-y-1.5 rounded-lg border p-2.5 text-xs',
+                                                    isOutbound
+                                                        ? 'border-white/20 bg-white/10 text-white'
+                                                        : 'bg-muted/60 text-foreground',
+                                                )}
+                                            >
+                                                <div className="flex items-start gap-2">
+                                                    <MapPin className="mt-0.5 size-4 shrink-0" />
+                                                    <div className="min-w-0 space-y-0.5">
+                                                        <p className="font-semibold">
+                                                            {locationMeta.name || 'Ubicación'}
+                                                        </p>
+                                                        {locationMeta.address && (
+                                                            <p className="opacity-85">
+                                                                {locationMeta.address}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                {locationMeta.maps_url && (
+                                                    <a
+                                                        href={locationMeta.maps_url}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className={cn(
+                                                            'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium underline underline-offset-2',
+                                                            isOutbound
+                                                                ? 'bg-black/15 text-white hover:bg-black/25'
+                                                                : 'bg-background text-primary hover:bg-muted',
+                                                        )}
+                                                    >
+                                                        <ExternalLink className="size-3" />
+                                                        Abrir en Google Maps
+                                                    </a>
+                                                )}
+                                            </div>
+                                        ) : msg.body?.trim() ? (
                                             <p className="break-words leading-relaxed">
                                                 {renderWhatsAppFormattedText(msg.body)}
                                             </p>
@@ -1037,22 +1470,41 @@ export default function ChatPanel({
                                                 <MessageStatusTicks status={msg.status} />
                                             )}
                                         </div>
+                                        </div>
+
+                                        {!isNote && !isOutbound && renderHoverTools()}
                                     </div>
 
-                                    {!isNote && !isOutbound && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setReplyingTo(msg);
-                                                setIsInternalNote(false);
-                                                textareaRef.current?.focus();
-                                            }}
-                                            className="mb-1 shrink-0 rounded-full p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover:opacity-100"
-                                            title="Responder citando este mensaje"
-                                            aria-label="Responder citando este mensaje"
-                                        >
-                                            <Reply className="size-3.5" />
-                                        </button>
+                                    {reactionBadges.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1 px-1">
+                                            {reactionBadges.map((item) => (
+                                                <button
+                                                    key={item.emoji}
+                                                    type="button"
+                                                    disabled={!onReactToMessage}
+                                                    onClick={() =>
+                                                        void onReactToMessage?.(
+                                                            msg.id,
+                                                            item.emoji,
+                                                        )
+                                                    }
+                                                    title={item.names.join(', ')}
+                                                    className={cn(
+                                                        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] shadow-2xs transition-colors',
+                                                        item.includesAgent
+                                                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                            : 'border-border bg-card text-foreground hover:bg-muted',
+                                                    )}
+                                                >
+                                                    <span>{item.emoji}</span>
+                                                    {item.count > 1 && (
+                                                        <span className="text-[10px] font-semibold tabular-nums">
+                                                            {item.count}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            ))}
+                                        </div>
                                     )}
                                 </div>
                             </React.Fragment>
@@ -1167,7 +1619,7 @@ export default function ChatPanel({
                     type="file"
                     className="hidden"
                     accept="image/*,application/pdf,audio/*,.doc,.docx,.xls,.xlsx"
-                    onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                    onChange={(e) => attachSelectedFile(e.target.files?.[0] ?? null)}
                 />
 
                 <div
@@ -1197,7 +1649,7 @@ export default function ChatPanel({
                                 type="button"
                                 onClick={() => {
                                     setIsInternalNote(true);
-                                    setSelectedFile(null);
+                                    attachSelectedFile(null);
                                     setReplyingTo(null);
                                     setScheduleOpen(false);
                                 }}
@@ -1214,8 +1666,16 @@ export default function ChatPanel({
                         </div>
 
                         {selectedFile && (
-                            <div className="flex items-center gap-1.5 rounded-md border bg-muted/70 px-2.5 py-1 text-xs">
-                                <Paperclip className="size-3.5 text-muted-foreground" />
+                            <div className="flex items-center gap-2 rounded-md border bg-muted/70 px-2.5 py-1 text-xs">
+                                {selectedFilePreviewUrl ? (
+                                    <img
+                                        src={selectedFilePreviewUrl}
+                                        alt={selectedFile.name}
+                                        className="size-6 rounded object-cover"
+                                    />
+                                ) : (
+                                    <Paperclip className="size-3.5 text-muted-foreground" />
+                                )}
                                 <span className="max-w-[180px] truncate font-medium">
                                     {selectedFile.name}
                                 </span>
@@ -1225,7 +1685,7 @@ export default function ChatPanel({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setSelectedFile(null);
+                                        attachSelectedFile(null);
 
                                         if (fileInputRef.current) {
                                             fileInputRef.current.value = '';
@@ -1335,12 +1795,13 @@ export default function ChatPanel({
                                         onNotifyTyping?.();
                                     }
                                 }}
+                                onPaste={handlePaste}
                                 onKeyDown={handleKeyDown}
                                 rows={2}
                                 placeholder={
                                     isInternalNote
                                         ? 'Escribe una nota interna solo visible para tu equipo...'
-                                        : 'Escribe un mensaje o / para usar una respuesta rápida...'
+                                        : 'Escribe un mensaje, pega una imagen (Ctrl+V) o escribe / para plantillas...'
                                 }
                                 className="max-h-36 min-h-[60px] w-full resize-none bg-transparent px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
                             />
@@ -1426,6 +1887,84 @@ export default function ChatPanel({
                                                         ))}
                                                     </PopoverContent>
                                                 </Popover>
+                                            )}
+
+                                            {onSendLocation && defaultLocationSucursal && (
+                                                <div className="inline-flex items-center">
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        disabled={sending || sendingLocation}
+                                                        onClick={() =>
+                                                            handleQuickLocationSend(
+                                                                defaultLocationSucursal.id,
+                                                            )
+                                                        }
+                                                        className={cn(
+                                                            'h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-emerald-600 dark:hover:text-emerald-400',
+                                                            sucursales.length > 1 && 'rounded-r-none pr-1.5',
+                                                        )}
+                                                        title={`Compartir ubicación de ${defaultLocationSucursal.nombre} en 1 clic`}
+                                                    >
+                                                        {sendingLocation ? (
+                                                            <Loader2 className="size-3.5 animate-spin" />
+                                                        ) : (
+                                                            <MapPin className="size-3.5" />
+                                                        )}
+                                                        <span className="hidden sm:inline">
+                                                            Ubicación
+                                                        </span>
+                                                    </Button>
+                                                    {sucursales.length > 1 && (
+                                                        <Popover>
+                                                            <PopoverTrigger asChild>
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    disabled={sending || sendingLocation}
+                                                                    className="h-8 w-5 rounded-l-none px-0 text-muted-foreground hover:text-foreground"
+                                                                    title="Elegir otra sucursal para compartir"
+                                                                >
+                                                                    <ChevronDown className="size-3" />
+                                                                </Button>
+                                                            </PopoverTrigger>
+                                                            <PopoverContent
+                                                                align="start"
+                                                                className="w-64 space-y-1 p-1.5"
+                                                            >
+                                                                <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                                                                    Enviar mapa de sucursal
+                                                                </p>
+                                                                {sucursales.map((suc) => (
+                                                                    <button
+                                                                        key={suc.id}
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            handleQuickLocationSend(
+                                                                                suc.id,
+                                                                            )
+                                                                        }
+                                                                        className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                                                                    >
+                                                                        <MapPin className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                                                                        <span className="min-w-0">
+                                                                            <span className="block truncate font-medium">
+                                                                                {suc.nombre}
+                                                                            </span>
+                                                                            {suc.direccion && (
+                                                                                <span className="block truncate text-[10px] text-muted-foreground">
+                                                                                    {suc.direccion}
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
+                                                                    </button>
+                                                                ))}
+                                                            </PopoverContent>
+                                                        </Popover>
+                                                    )}
+                                                </div>
                                             )}
                                         </>
                                     )}
@@ -1580,6 +2119,127 @@ export default function ChatPanel({
                             className="max-h-[80vh] w-full rounded object-contain"
                         />
                     )}
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal de reenvío de mensaje */}
+            <Dialog
+                open={Boolean(forwardingMessage)}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setForwardingMessage(null);
+                        setForwardSearch('');
+                        setForwardPhone('');
+                    }
+                }}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Reenviar mensaje</DialogTitle>
+                        <DialogDescription>
+                            Elige una conversación abierta o escribe un número de WhatsApp destino.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {forwardingMessage && (
+                        <div className="space-y-4">
+                            <div className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                                {forwardingMessage.body?.trim()
+                                    ? stripWhatsAppMarkdown(forwardingMessage.body).slice(0, 140)
+                                    : forwardingMessage.media_filename || 'Mensaje multimedia'}
+                            </div>
+
+                            <div className="space-y-2">
+                                <Label className="text-xs font-medium">
+                                    Conversaciones recientes
+                                </Label>
+                                <div className="relative">
+                                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                                    <Input
+                                        value={forwardSearch}
+                                        onChange={(e) => setForwardSearch(e.target.value)}
+                                        placeholder="Buscar por nombre o teléfono..."
+                                        className="h-8 pl-8 text-xs"
+                                    />
+                                </div>
+                                <div className="custom-scrollbar max-h-44 space-y-1 overflow-y-auto rounded-lg border p-1.5">
+                                    {forwardCandidates.length === 0 ? (
+                                        <p className="py-4 text-center text-xs text-muted-foreground">
+                                            No hay conversaciones disponibles con ese filtro.
+                                        </p>
+                                    ) : (
+                                        forwardCandidates.slice(0, 15).map((cand) => (
+                                            <button
+                                                key={cand.id}
+                                                type="button"
+                                                disabled={forwardingBusy}
+                                                onClick={() =>
+                                                    handleForwardSubmit({
+                                                        targetConversationId: cand.id,
+                                                    })
+                                                }
+                                                className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted"
+                                            >
+                                                <div className="min-w-0">
+                                                    <p className="truncate font-medium">
+                                                        {cand.contact?.name ||
+                                                            formatPhoneDisplay(cand.contact?.phone)}
+                                                    </p>
+                                                    <p className="truncate text-[11px] text-muted-foreground">
+                                                        {formatPhoneDisplay(cand.contact?.phone)}
+                                                    </p>
+                                                </div>
+                                                <Forward className="size-3.5 shrink-0 text-emerald-600" />
+                                            </button>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="space-y-1.5 border-t pt-3">
+                                <Label className="text-xs font-medium">
+                                    O enviar a un número nuevo
+                                </Label>
+                                <div className="flex items-center gap-2">
+                                    <Input
+                                        value={forwardPhone}
+                                        onChange={(e) => setForwardPhone(e.target.value)}
+                                        placeholder="Ej. 584121234567"
+                                        className="h-9 text-xs"
+                                    />
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={forwardingBusy || !forwardPhone.trim()}
+                                        className="h-9 shrink-0 gap-1.5 bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
+                                        onClick={() =>
+                                            handleForwardSubmit({
+                                                phone: forwardPhone.trim(),
+                                                sucursalId: conversation.sucursal_id ?? null,
+                                            })
+                                        }
+                                    >
+                                        {forwardingBusy ? (
+                                            <Loader2 className="size-3.5 animate-spin" />
+                                        ) : (
+                                            <Forward className="size-3.5" />
+                                        )}
+                                        Enviar
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <DialogFooter>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setForwardingMessage(null)}
+                        >
+                            Cerrar
+                        </Button>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
         </div>

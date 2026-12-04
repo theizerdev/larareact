@@ -110,6 +110,13 @@ interface PrefillData {
     cliente_telefono?: string;
     dispositivo?: string;
     descripcion_falla?: string;
+    evidencias_fotos?: {
+        frente?: string;
+        trasero?: string;
+        borde_sup?: string;
+        borde_inf?: string;
+    };
+    crm_photos_count?: number;
 }
 
 interface Props {
@@ -424,12 +431,13 @@ export default function CreateReparacion({
         borde_inf: string;
         [key: string]: string;
     };
-    const [fotosState, setFotosState] = useState<EvidenciasFotos>({
-        frente: '',
-        trasero: '',
-        borde_sup: '',
-        borde_inf: '',
-    });
+    const initialEvidenciasFotos: EvidenciasFotos = {
+        frente: prefill?.evidencias_fotos?.frente || '',
+        trasero: prefill?.evidencias_fotos?.trasero || '',
+        borde_sup: prefill?.evidencias_fotos?.borde_sup || '',
+        borde_inf: prefill?.evidencias_fotos?.borde_inf || '',
+    };
+    const [fotosState, setFotosState] = useState<EvidenciasFotos>(initialEvidenciasFotos);
 
     // Modal & Stream de Cámara en Vivo
     const [activeCameraSlot, setActiveCameraSlot] = useState<string | null>(null);
@@ -679,7 +687,7 @@ export default function CreateReparacion({
             const offsetMs = now.getTimezoneOffset() * 60000;
             return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
         })(),
-        evidencias_fotos: { frente: '', trasero: '', borde_sup: '', borde_inf: '' },
+        evidencias_fotos: initialEvidenciasFotos,
     });
 
     useEffect(() => {
@@ -2119,9 +2127,16 @@ export default function CreateReparacion({
                             {/* BLOQUE 5: EVIDENCIAS FOTOGRÁFICAS RÁPIDAS */}
                             <Card className="border-slate-200 dark:border-slate-800 shadow-sm">
                                 <CardHeader className="bg-slate-50 dark:bg-slate-900/50 border-b border-slate-100 dark:border-slate-800 py-1.5 px-3">
-                                    <CardTitle className="text-xs font-bold flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
-                                        <Camera className="w-3.5 h-3.5 text-purple-600" />
-                                        {__('5. Evidencias (4 Ángulos)')}
+                                    <CardTitle className="text-xs font-bold flex items-center justify-between gap-1.5 text-slate-800 dark:text-slate-200">
+                                        <span className="flex items-center gap-1.5">
+                                            <Camera className="w-3.5 h-3.5 text-purple-600" />
+                                            {__('5. Evidencias (4 Ángulos)')}
+                                        </span>
+                                        {(prefill?.crm_photos_count ?? 0) > 0 && (
+                                            <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                                +{prefill?.crm_photos_count} de WhatsApp
+                                            </Badge>
+                                        )}
                                     </CardTitle>
                                 </CardHeader>
                                 <CardContent className="p-2">
