@@ -104,6 +104,14 @@ interface CartServicio {
     categoria_nombre?: string;
 }
 
+interface PrefillData {
+    cliente_id?: string | number | null;
+    cliente_nombre?: string;
+    cliente_telefono?: string;
+    dispositivo?: string;
+    descripcion_falla?: string;
+}
+
 interface Props {
     clientes: Cliente[];
     marcas: MarcaItem[];
@@ -113,6 +121,7 @@ interface Props {
     currencySymbol: string;
     sucursales?: Array<{ id: number; nombre: string }>;
     sucursalId?: number | string | null;
+    prefill?: PrefillData | null;
 }
 
 const FOTO_SLOTS = [
@@ -318,8 +327,24 @@ export default function CreateReparacion({
     currencySymbol,
     sucursales = [],
     sucursalId,
+    prefill = null,
 }: Props) {
     const { __ } = useTranslate();
+
+    const prefillDevice = (prefill?.dispositivo || '').trim();
+    const matchedPrefillMarca = prefillDevice
+        ? (initialMarcas || []).find((m) =>
+              prefillDevice.toLowerCase().includes(m.nombre.toLowerCase()),
+          )
+        : undefined;
+    const prefillModeloFallback = matchedPrefillMarca
+        ? prefillDevice
+              .replace(new RegExp(matchedPrefillMarca.nombre, 'i'), '')
+              .trim() || prefillDevice
+        : prefillDevice;
+    const matchedPrefillCliente = prefill?.cliente_id
+        ? (initialClientes || []).find((c) => String(c.id) === String(prefill.cliente_id))
+        : undefined;
 
     const [clientesList, setClientesList] = useState<Cliente[]>(initialClientes || []);
     const [marcasList, setMarcasList] = useState<MarcaItem[]>(initialMarcas || []);
@@ -330,17 +355,23 @@ export default function CreateReparacion({
     const [isCategoriaDropdownOpen, setIsCategoriaDropdownOpen] = useState(false);
 
     // Búsqueda en tiempo real de Cliente
-    const [searchClienteTerm, setSearchClienteTerm] = useState('');
+    const [searchClienteTerm, setSearchClienteTerm] = useState(
+        matchedPrefillCliente?.nombre || prefill?.cliente_nombre || '',
+    );
     const [isClientDropdownOpen, setIsClientDropdownOpen] = useState(false);
 
     // Búsqueda en tiempo real de Marca (Select2)
-    const [selectedMarcaId, setSelectedMarcaId] = useState<string>('');
-    const [searchMarcaTerm, setSearchMarcaTerm] = useState('');
+    const [selectedMarcaId, setSelectedMarcaId] = useState<string>(
+        matchedPrefillMarca ? String(matchedPrefillMarca.id) : '',
+    );
+    const [searchMarcaTerm, setSearchMarcaTerm] = useState(matchedPrefillMarca?.nombre || '');
     const [isMarcaDropdownOpen, setIsMarcaDropdownOpen] = useState(false);
 
     // Búsqueda en tiempo real de Modelo (Select2)
-    const [modelosFiltrados, setModelosFiltrados] = useState<ModeloItem[]>([]);
-    const [searchModeloTerm, setSearchModeloTerm] = useState('');
+    const [modelosFiltrados, setModelosFiltrados] = useState<ModeloItem[]>(
+        matchedPrefillMarca?.modelos || [],
+    );
+    const [searchModeloTerm, setSearchModeloTerm] = useState(prefillModeloFallback);
     const [isModeloDropdownOpen, setIsModeloDropdownOpen] = useState(false);
 
     // Modal Crear Nuevo Cliente
@@ -625,18 +656,18 @@ export default function CreateReparacion({
     };
 
     const { data, setData, post, processing, errors, transform } = useForm({
-        cliente_id: '',
-        cliente_nombre: '',
-        cliente_telefono: '',
-        tipo_dispositivo: '',
-        marca_id: '',
-        marca_nombre: '',
+        cliente_id: matchedPrefillCliente ? String(matchedPrefillCliente.id) : (prefill?.cliente_id ? String(prefill.cliente_id) : ''),
+        cliente_nombre: matchedPrefillCliente?.nombre || prefill?.cliente_nombre || '',
+        cliente_telefono: matchedPrefillCliente?.telefono || prefill?.cliente_telefono || '',
+        tipo_dispositivo: prefillDevice ? 'Smartphone' : '',
+        marca_id: matchedPrefillMarca ? String(matchedPrefillMarca.id) : '',
+        marca_nombre: matchedPrefillMarca?.nombre || '',
         modelo_id: '',
-        modelo_nombre: '',
+        modelo_nombre: prefillModeloFallback,
         color: '',
         imei_serie: '',
         contrasena_patron: '',
-        descripcion_falla: '',
+        descripcion_falla: prefill?.descripcion_falla || '',
         observaciones_fisicas: '',
         tecnico_id: '',
         sucursal_id: sucursalId ? String(sucursalId) : '',

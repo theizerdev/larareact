@@ -463,6 +463,103 @@ class CrmInboxService
     }
 
     /**
+     * Registra en el hilo CRMInbox una notificación saliente enviada por otro módulo de FixSale (sin reenviar a WhatsApp).
+     *
+     * @param  array<string, mixed>|null  $whatsappResult
+     * @param  array<string, mixed>  $metadata
+     */
+    public function recordSystemOutboundMessage(
+        int $empresaId,
+        ?int $sucursalId,
+        string $phone,
+        string $body,
+        ?string $contactName = null,
+        ?array $whatsappResult = null,
+        array $metadata = [],
+        ?int $senderUserId = null,
+    ): ?CrmMessage {
+        $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+        if (! Schema::connection($conn)->hasTable('crm_conversations')) {
+            return null;
+        }
+
+        $sucursal = $sucursalId ? Sucursal::withoutGlobalScopes()->find($sucursalId) : null;
+        $empresa = Empresa::find($empresaId);
+        $countryCode = $sucursal?->paisTelefono?->codigo_telefonico
+            ?? $empresa?->pais?->codigo_telefonico
+            ?? '+58';
+
+        $formattedPhone = WhatsAppService::formatPhoneNumber($phone, $countryCode);
+        if ($formattedPhone === '' || trim($body) === '') {
+            return null;
+        }
+
+        $cleanName = $contactName ? trim($contactName) : null;
+        $contact = CrmContact::firstOrCreate(
+            ['empresa_id' => $empresaId, 'phone' => $formattedPhone],
+            [
+                'sucursal_id' => $sucursalId,
+                'name' => $cleanName ?: null,
+                'last_interaction_at' => now(),
+            ]
+        );
+
+        $contactUpdates = ['last_interaction_at' => now()];
+        if ($cleanName && empty($contact->name)) {
+            $contactUpdates['name'] = $cleanName;
+        }
+        $contact->update($contactUpdates);
+
+        $conversation = CrmConversation::query()
+            ->where('empresa_id', $empresaId)
+            ->where('contact_id', $contact->id)
+            ->where('channel', 'whatsapp')
+            ->latest('id')
+            ->first();
+
+        if (! $conversation) {
+            $conversation = CrmConversation::create([
+                'empresa_id' => $empresaId,
+                'sucursal_id' => $sucursalId,
+                'instance_name' => $sucursal?->getWhatsAppInstanceName(),
+                'channel' => 'whatsapp',
+                'contact_id' => $contact->id,
+                'status' => CrmConversation::STATUS_OPEN,
+                'unread_count' => 0,
+            ]);
+        }
+
+        $extId = $whatsappResult['data']['key']['id'] ?? $whatsappResult['messageId'] ?? null;
+        $localMsgId = isset($whatsappResult['local_message_id']) ? (int) $whatsappResult['local_message_id'] : null;
+
+        $message = CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'whatsapp_message_id' => $localMsgId,
+            'external_message_id' => $extId ? (string) $extId : null,
+            'direction' => CrmMessage::DIRECTION_OUTBOUND,
+            'sender_user_id' => $senderUserId,
+            'message_type' => 'text',
+            'body' => $body,
+            'status' => 'sent',
+            'metadata' => array_merge(['is_system_notification' => true], $metadata),
+        ]);
+
+        $convUpdates = [
+            'last_message_preview' => $this->buildPreviewText('text', $body, null),
+            'last_message_at' => now(),
+        ];
+        if ($conversation->status === CrmConversation::STATUS_RESOLVED) {
+            $convUpdates['status'] = CrmConversation::STATUS_OPEN;
+        }
+        $conversation->update($convUpdates);
+        $conversation->refresh();
+
+        $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
+
+        return $message->load('sender:id,name');
+    }
+
+    /**
      * Inicia (o reutiliza) una conversación con un teléfono y envía el mensaje.
      *
      * @param  array<string, mixed>  $options

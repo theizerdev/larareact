@@ -195,6 +195,40 @@ export default function ContactContextPanel({
                             </div>
                         )}
 
+                        {/* Pre-cotización capturada por Bot */}
+                        {(Boolean(contact.custom_fields?.cotizacion_dispositivo) ||
+                            Boolean(contact.custom_fields?.cotizacion_falla)) && (
+                            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
+                                <div className="flex items-center justify-between gap-1">
+                                    <span className="font-semibold text-amber-800 dark:text-amber-300">
+                                        📋 Pre-cotización capturada
+                                    </span>
+                                    <Badge variant="outline" className="text-[10px] border-amber-500/40">
+                                        Lead Bot
+                                    </Badge>
+                                </div>
+                                {Boolean(contact.custom_fields?.cotizacion_dispositivo) && (
+                                    <p className="text-[11px]">
+                                        <span className="font-medium">Equipo:</span>{' '}
+                                        {String(contact.custom_fields?.cotizacion_dispositivo)}
+                                    </p>
+                                )}
+                                {Boolean(contact.custom_fields?.cotizacion_falla) && (
+                                    <p className="text-[11px]">
+                                        <span className="font-medium">Falla:</span>{' '}
+                                        {String(contact.custom_fields?.cotizacion_falla)}
+                                    </p>
+                                )}
+                                <Link
+                                    href={`/admin/reparaciones/create?crm_contact_id=${contact.id}${fixSaleContext?.cliente?.id ? `&cliente_id=${fixSaleContext.cliente.id}` : ''}`}
+                                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 transition-colors"
+                                >
+                                    <Wrench className="size-3" />
+                                    Crear Orden con estos datos
+                                </Link>
+                            </div>
+                        )}
+
                         {/* Órdenes de Reparación */}
                         <div className="space-y-1.5">
                             <p className="text-[11px] font-medium text-muted-foreground">

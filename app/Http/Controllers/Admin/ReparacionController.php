@@ -517,6 +517,38 @@ class ReparacionController extends Controller
             ->orderBy('nombre')
             ->get(['id', 'codigo', 'nombre', 'precio', 'categoria_id', 'marca_id', 'modelo_id']);
 
+        $prefill = [
+            'cliente_id' => $request->input('cliente_id'),
+            'cliente_nombre' => (string) $request->input('cliente_nombre', ''),
+            'cliente_telefono' => (string) $request->input('cliente_telefono', ''),
+            'dispositivo' => (string) $request->input('dispositivo', ''),
+            'descripcion_falla' => (string) $request->input('descripcion_falla', ''),
+        ];
+
+        if ($request->filled('crm_contact_id')) {
+            try {
+                $crmContact = \App\Models\CrmInbox\CrmContact::where('empresa_id', $empresaId)
+                    ->find($request->integer('crm_contact_id'));
+                if ($crmContact) {
+                    $cf = $crmContact->custom_fields ?? [];
+                    if ($prefill['cliente_nombre'] === '') {
+                        $prefill['cliente_nombre'] = (string) ($crmContact->name ?? '');
+                    }
+                    if ($prefill['cliente_telefono'] === '') {
+                        $prefill['cliente_telefono'] = (string) ($crmContact->phone ?? '');
+                    }
+                    if ($prefill['dispositivo'] === '') {
+                        $prefill['dispositivo'] = (string) ($cf['cotizacion_dispositivo'] ?? '');
+                    }
+                    if ($prefill['descripcion_falla'] === '') {
+                        $prefill['descripcion_falla'] = (string) ($cf['cotizacion_falla'] ?? '');
+                    }
+                }
+            } catch (\Throwable) {
+                // silencioso si tabla crm_contacts no existe
+            }
+        }
+
         return Inertia::render('admin/Reparaciones/Create', [
             'clientes' => $clientes,
             'marcas' => $marcas,
@@ -526,6 +558,7 @@ class ReparacionController extends Controller
             'currencySymbol' => $this->getCurrencySymbol(),
             'sucursales' => $sucursales,
             'sucursalId' => $sucursalId,
+            'prefill' => $prefill,
         ]);
     }
 
@@ -1613,6 +1646,25 @@ class ReparacionController extends Controller
             ]);
 
             if ($isSuccess) {
+                try {
+                    app(\App\Services\CrmInbox\CrmInboxService::class)->recordSystemOutboundMessage(
+                        (int) $reparacion->empresa_id,
+                        $reparacion->sucursal_id ? (int) $reparacion->sucursal_id : null,
+                        $targetPhone,
+                        $validated['mensaje'],
+                        $clienteNombre,
+                        is_array($result) ? $result : null,
+                        [
+                            'source' => 'reparacion_manual',
+                            'orden_id' => $reparacion->id,
+                            'numero_orden' => $reparacion->numero_orden,
+                        ],
+                        auth()->id()
+                    );
+                } catch (\Throwable) {
+                    // no interrumpir la notificación manual
+                }
+
                 return back()->with('notification', [
                     'type' => 'success',
                     'message' => __('Notificación de WhatsApp enviada exitosamente al cliente.'),
@@ -2004,6 +2056,10 @@ class ReparacionController extends Controller
                 ? $customMessage
                 : $this->generateStatusWhatsAppMessage($orden, $nuevoEstado, $comentario);
 
+            if ($nuevoEstado === 'confirmacion_presupuesto' && empty($customMessage) && ! str_contains(strtoupper($mensaje), 'APROBAR')) {
+                $mensaje .= "\n\n💬 También puedes responder directamente *APROBAR* o *RECHAZAR* por este chat.";
+            }
+
             $clienteNombre = $orden->cliente?->nombre ?: ($orden->cliente_nombre ?: 'Cliente');
             $variables = [
                 'cliente' => $clienteNombre,
@@ -2043,6 +2099,26 @@ class ReparacionController extends Controller
             ]);
 
             if ($isSuccess) {
+                try {
+                    app(\App\Services\CrmInbox\CrmInboxService::class)->recordSystemOutboundMessage(
+                        (int) $orden->empresa_id,
+                        $orden->sucursal_id ? (int) $orden->sucursal_id : null,
+                        $targetPhone,
+                        $mensaje,
+                        $clienteNombre,
+                        is_array($result) ? $result : null,
+                        [
+                            'source' => 'reparacion_status',
+                            'orden_id' => $orden->id,
+                            'numero_orden' => $orden->numero_orden,
+                            'estado_orden' => $nuevoEstado,
+                        ],
+                        auth()->id()
+                    );
+                } catch (\Throwable) {
+                    // no interrumpir flujo de cambio de estado
+                }
+
                 return ['sent' => true, 'skipped' => false, 'wa_url' => null, 'error' => null];
             }
 
@@ -2264,6 +2340,27 @@ class ReparacionController extends Controller
                         : "⚠️ Falló el envío automático de confirmación por WhatsApp al cliente ({$clientePhone}): {$clienteError}",
                     'mensaje_whatsapp' => $mensajeCliente,
                 ]);
+
+                if ($clienteSent) {
+                    try {
+                        app(\App\Services\CrmInbox\CrmInboxService::class)->recordSystemOutboundMessage(
+                            (int) $orden->empresa_id,
+                            $orden->sucursal_id ? (int) $orden->sucursal_id : null,
+                            $clientePhone,
+                            $mensajeCliente,
+                            $orden->cliente_nombre ?: 'Cliente',
+                            is_array($resCliente) ? $resCliente : null,
+                            [
+                                'source' => 'reparacion_created',
+                                'orden_id' => $orden->id,
+                                'numero_orden' => $orden->numero_orden,
+                            ],
+                            auth()->id()
+                        );
+                    } catch (\Throwable) {
+                        // no interrumpir creación de orden
+                    }
+                }
             }
 
             // 2. Notificación al Técnico Asignado (si aplica y la instancia está operativa)

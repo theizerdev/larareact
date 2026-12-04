@@ -97,6 +97,7 @@ class CrmBotSetting extends CrmInboxModel
                 ['key' => '2', 'label' => 'Consultar precios y servicios', 'action_type' => 'catalog_search', 'response_text' => ''],
                 ['key' => '3', 'label' => 'Dirección y horarios', 'action_type' => 'branch_info', 'response_text' => ''],
                 ['key' => '4', 'label' => 'Hablar con un asesor', 'action_type' => 'handoff_human', 'response_text' => ''],
+                ['key' => '5', 'label' => 'Solicitar cotización de reparación', 'action_type' => 'lead_capture', 'response_text' => ''],
             ],
         ];
     }

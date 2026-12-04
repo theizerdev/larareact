@@ -49,6 +49,7 @@ const ACTION_LABELS: Record<BotActionType, string> = {
     repair_status: 'Consultar Reparación FixSale',
     catalog_search: 'Buscar Catálogo (Servicios/Productos)',
     branch_info: 'Info y Horario de Sucursal',
+    lead_capture: 'Pre-cotización guiada (Lead Capture)',
     handoff_human: 'Escalar a Asesor Humano',
 };
 
@@ -754,7 +755,7 @@ export default function BotConfigModal({
                             </div>
 
                             <div className="flex flex-wrap gap-1.5">
-                                {['hola', '1', '2', '3', '4'].map((preset) => (
+                                {['hola', '1', '2', '3', '4', '5'].map((preset) => (
                                     <Button
                                         key={preset}
                                         type="button"

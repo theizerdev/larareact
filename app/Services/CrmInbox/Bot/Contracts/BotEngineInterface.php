@@ -21,7 +21,9 @@ interface BotEngineInterface
      *   assign_tag_name: ?string,
      *   assign_user_id: ?int,
      *   internal_note: ?string,
-     *   mark_welcome_sent: bool
+     *   mark_welcome_sent: bool,
+     *   contact_custom_fields_merge?: array<string, mixed>,
+     *   budget_action?: array{orden_id: int, decision: string, motivo: ?string}|null
      * }|null
      */
     public function evaluate(

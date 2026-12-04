@@ -137,6 +137,7 @@ export type BotActionType =
     | 'repair_status'
     | 'catalog_search'
     | 'branch_info'
+    | 'lead_capture'
     | 'handoff_human';
 
 export type BotMatchType = 'contains' | 'exact' | 'starts_with' | 'regex';

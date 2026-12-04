@@ -8,6 +8,8 @@ use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmTag;
+use App\Models\OrdenReparacion;
+use App\Models\OrdenReparacionHistorial;
 use App\Services\CrmInbox\Bot\Contracts\BotEngineInterface;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Support\Facades\Schema;
@@ -72,6 +74,18 @@ class CrmBotService
 
         if (! empty($decision['rule_id'])) {
             CrmBotRule::where('id', (int) $decision['rule_id'])->increment('hits_count');
+        }
+
+        if (! empty($decision['contact_custom_fields_merge']) && $conversation->contact) {
+            $mergedFields = array_merge(
+                $conversation->contact->custom_fields ?? [],
+                $decision['contact_custom_fields_merge']
+            );
+            $conversation->contact->update(['custom_fields' => $mergedFields]);
+        }
+
+        if (! empty($decision['budget_action'])) {
+            $this->applyBudgetAction($conversation, $decision['budget_action']);
         }
 
         $convUpdates = [
@@ -180,6 +194,8 @@ class CrmBotService
                 'next_state' => null,
                 'pause_bot' => false,
                 'internal_note' => null,
+                'budget_action' => null,
+                'contact_custom_fields_merge' => [],
             ];
         }
 
@@ -192,6 +208,48 @@ class CrmBotService
             'next_state' => $decision['next_state'],
             'pause_bot' => (bool) $decision['pause_bot'],
             'internal_note' => $decision['internal_note'],
+            'budget_action' => $decision['budget_action'] ?? null,
+            'contact_custom_fields_merge' => $decision['contact_custom_fields_merge'] ?? [],
         ];
+    }
+
+    /**
+     * @param  array{orden_id: int, decision: string, motivo: ?string}  $action
+     */
+    private function applyBudgetAction(CrmConversation $conversation, array $action): void
+    {
+        $orden = OrdenReparacion::withoutGlobalScopes()
+            ->where('empresa_id', $conversation->empresa_id)
+            ->find((int) $action['orden_id']);
+
+        if (! $orden || ! in_array($orden->estado_orden, ['confirmacion_presupuesto', 'presupuestado'], true)) {
+            return;
+        }
+
+        $estadoAnterior = $orden->estado_orden;
+        if (($action['decision'] ?? '') === 'aprobar') {
+            $orden->update(['estado_orden' => OrdenReparacion::ESTADO_EN_REPARACION]);
+
+            OrdenReparacionHistorial::create([
+                'orden_id' => $orden->id,
+                'user_id' => null,
+                'estado_anterior' => $estadoAnterior,
+                'estado_nuevo' => OrdenReparacion::ESTADO_EN_REPARACION,
+                'comentario' => 'Presupuesto APROBADO por el cliente vía WhatsApp (CRMInbox Bot).',
+            ]);
+
+            return;
+        }
+
+        $orden->update(['estado_orden' => OrdenReparacion::ESTADO_LISTO_SIN_SOLUCION]);
+        $motivo = ! empty($action['motivo']) ? (' Motivo: ' . $action['motivo']) : '';
+
+        OrdenReparacionHistorial::create([
+            'orden_id' => $orden->id,
+            'user_id' => null,
+            'estado_anterior' => $estadoAnterior,
+            'estado_nuevo' => OrdenReparacion::ESTADO_LISTO_SIN_SOLUCION,
+            'comentario' => 'Presupuesto RECHAZADO por el cliente vía WhatsApp (CRMInbox Bot).' . $motivo,
+        ]);
     }
 }

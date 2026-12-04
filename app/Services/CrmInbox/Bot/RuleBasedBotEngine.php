@@ -32,6 +32,15 @@ class RuleBasedBotEngine implements BotEngineInterface
         $normalized = $this->normalizeText($rawText);
         $menuOptions = $this->resolveMenuOptions($setting);
 
+        // 0. Aprobación o rechazo de presupuesto en orden confirmacion_presupuesto (máxima prioridad, 24/7)
+        $budgetDecision = $this->detectBudgetDecision($normalized, $rawText);
+        if ($budgetDecision !== null) {
+            $budgetResult = $this->buildBudgetDecision($conversation, $setting, $budgetDecision);
+            if ($budgetResult !== null) {
+                return $budgetResult;
+            }
+        }
+
         // 1. Detectar solicitud explícita de reparación incluso fuera de horario
         $explicitOrderCode = $this->extractOrderCode($rawText);
         $isMenuRepairOption = $this->matchesMenuAction($normalized, $menuOptions, 'repair_status');
@@ -61,6 +70,28 @@ class RuleBasedBotEngine implements BotEngineInterface
             }
 
             return $this->buildCatalogDecision($conversation, $setting, $rawText, 'state_catalog_search');
+        }
+
+        if ($conversation->bot_state === 'awaiting_lead_device') {
+            if (in_array($normalized, ['cancelar', 'salir', 'menu'], true)) {
+                return $this->buildWelcomeDecision($conversation, $setting, $menuOptions);
+            }
+
+            return $this->makeDecision(
+                reply: "Perfecto 👍. Anoté el equipo: *{$rawText}*.\n\nAhora descríbeme brevemente la *falla o servicio* que necesitas (ej. _pantalla quebrada_, _no carga_, _cambio de batería_):",
+                source: 'state_lead_device',
+                action: 'lead_capture',
+                nextState: 'awaiting_lead_issue',
+                contactCustomFieldsMerge: ['cotizacion_dispositivo' => $rawText],
+            );
+        }
+
+        if ($conversation->bot_state === 'awaiting_lead_issue') {
+            if (in_array($normalized, ['cancelar', 'salir', 'menu'], true)) {
+                return $this->buildWelcomeDecision($conversation, $setting, $menuOptions);
+            }
+
+            return $this->finishLeadCaptureDecision($conversation, $setting, $rawText);
         }
 
         // 3. Código de orden detectado directamente en cualquier mensaje
@@ -112,7 +143,12 @@ class RuleBasedBotEngine implements BotEngineInterface
             }
         }
 
-        // 6. Bienvenida + menú (saludos explícitos o primera interacción / cooldown vencido)
+        // 6. Detección natural de intención de cotización si no coincidió ninguna regla personalizada
+        if ($this->isLeadCaptureIntent($normalized)) {
+            return $this->startLeadCaptureDecision($source = 'intent_lead_capture');
+        }
+
+        // 7. Bienvenida + menú (saludos explícitos o primera interacción / cooldown vencido)
         $isGreeting = $this->isGreetingOrMenuCommand($normalized);
         $welcomeExpired = $conversation->bot_welcome_sent_at === null
             || $conversation->bot_welcome_sent_at->diffInHours(now()) >= max(1, (int) $setting->welcome_cooldown_hours);
@@ -178,6 +214,7 @@ class RuleBasedBotEngine implements BotEngineInterface
             'repair_status' => $this->buildRepairStatusDecision($conversation, $setting, null, $source, $ruleId, $assignTagId, $assignUserId),
             'catalog_search' => $this->buildCatalogDecision($conversation, $setting, $rawQuery && $source === 'rule' ? $rawQuery : null, $source, $ruleId, $assignTagId, $assignUserId),
             'branch_info' => $this->buildBranchInfoDecision($conversation, $setting, $source, $ruleId, $assignTagId, $assignUserId),
+            'lead_capture' => $this->startLeadCaptureDecision($source, $ruleId, $assignTagId, $assignUserId),
             'handoff_human' => $this->buildHandoffDecision($conversation, $setting, $customText, $source, $ruleId, $assignTagId, $assignUserId),
             default => $customText !== ''
                 ? $this->makeDecision(
@@ -470,6 +507,206 @@ class RuleBasedBotEngine implements BotEngineInterface
         );
     }
 
+    /**
+     * @return array{decision: 'aprobar'|'rechazar', order_code: ?string, motivo: ?string}|null
+     */
+    private function detectBudgetDecision(string $normalized, string $rawText): ?array
+    {
+        $orderCode = $this->extractOrderCode($rawText);
+
+        $approveKeywords = [
+            'aprobar', 'apruebo', 'aprobar presupuesto', 'si apruebo',
+            'acepto', 'acepto presupuesto', 'confirmo presupuesto',
+            'autorizo', 'autorizo reparacion', 'autorizo la reparacion',
+        ];
+        foreach ($approveKeywords as $kw) {
+            if ($normalized === $kw || str_starts_with($normalized, $kw . ' ')) {
+                return [
+                    'decision' => 'aprobar',
+                    'order_code' => $orderCode,
+                    'motivo' => null,
+                ];
+            }
+        }
+
+        $rejectKeywords = [
+            'rechazar', 'rechazo', 'rechazar presupuesto', 'no apruebo',
+            'no acepto', 'no autorizo', 'cancelar presupuesto',
+        ];
+        foreach ($rejectKeywords as $kw) {
+            if ($normalized === $kw || str_starts_with($normalized, $kw . ' ')) {
+                $rest = trim((string) preg_replace('/^' . preg_quote($kw, '/') . '\s*/i', '', $this->normalizeText($rawText)));
+                if ($orderCode !== null) {
+                    $rest = trim(str_ireplace($orderCode, '', $rest));
+                }
+
+                return [
+                    'decision' => 'rechazar',
+                    'order_code' => $orderCode,
+                    'motivo' => $rest !== '' ? $rest : null,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array{decision: 'aprobar'|'rechazar', order_code: ?string, motivo: ?string}  $budgetDecision
+     */
+    private function buildBudgetDecision(
+        CrmConversation $conversation,
+        CrmBotSetting $setting,
+        array $budgetDecision,
+    ): ?array {
+        $empresaId = $conversation->empresa_id;
+        $contact = $conversation->contact;
+        $phoneDigits = preg_replace('/\D/', '', (string) ($contact?->phone ?? '')) ?: '';
+        $lastDigits = strlen($phoneDigits) > 10 ? substr($phoneDigits, -10) : $phoneDigits;
+
+        $query = OrdenReparacion::withoutGlobalScopes()
+            ->where('empresa_id', $empresaId)
+            ->whereIn('estado_orden', ['confirmacion_presupuesto', 'presupuestado']);
+
+        if (! empty($budgetDecision['order_code'])) {
+            $code = $budgetDecision['order_code'];
+            $query->where('numero_orden', 'like', "%{$code}%");
+        } elseif (strlen($lastDigits) >= 7) {
+            $cliente = Cliente::withoutGlobalScopes()
+                ->where('empresa_id', $empresaId)
+                ->where(function ($q) use ($lastDigits, $phoneDigits) {
+                    $q->where('telefono', 'like', "%{$lastDigits}%")
+                        ->orWhere('telefono', 'like', "%{$phoneDigits}%");
+                })
+                ->first();
+
+            $query->where(function ($q) use ($cliente, $lastDigits, $phoneDigits) {
+                if ($cliente) {
+                    $q->where('cliente_id', $cliente->id)
+                        ->orWhere('cliente_telefono', 'like', "%{$lastDigits}%");
+                } else {
+                    $q->where('cliente_telefono', 'like', "%{$lastDigits}%")
+                        ->orWhere('cliente_telefono', 'like', "%{$phoneDigits}%");
+                }
+            });
+        } else {
+            return null;
+        }
+
+        $orden = $query->orderByDesc('id')->first();
+        if (! $orden) {
+            return null;
+        }
+
+        $equipo = trim(($orden->tipo_dispositivo ?? '') . ' ' . ($orden->marca_nombre ?? '') . ' ' . ($orden->modelo_nombre ?? '')) ?: 'Equipo';
+        $trackingUrl = url("/reparacion/{$orden->empresa_id}/consultar/" . urlencode((string) $orden->numero_orden));
+
+        if ($budgetDecision['decision'] === 'aprobar') {
+            $reply = $this->interpolate(
+                "✅ ¡Excelente {{nombre}}! Tu presupuesto para la orden *#{$orden->numero_orden}* ({$equipo}) ha sido *APROBADO*.\nNuestro equipo técnico continuará con la reparación de inmediato.\nSeguimiento: {$trackingUrl}",
+                $conversation,
+                $setting
+            );
+
+            return $this->makeDecision(
+                reply: $reply,
+                source: 'budget_approval',
+                action: 'budget_approve',
+                assignTagName: 'Presupuesto Aprobado',
+                internalNote: "✅ Presupuesto APROBADO vía WhatsApp para orden #{$orden->numero_orden} ({$equipo}). Estado actualizado automáticamente a En Reparación.",
+                budgetAction: [
+                    'orden_id' => $orden->id,
+                    'decision' => 'aprobar',
+                    'motivo' => null,
+                ],
+            );
+        }
+
+        $motivo = $budgetDecision['motivo'] ?? null;
+        $reply = $this->interpolate(
+            "⚠️ Entendido {{nombre}}. El presupuesto de tu orden *#{$orden->numero_orden}* ({$equipo}) ha sido marcado como *RECHAZADO*.\nTu equipo quedará listo para retiro o revisión adicional con un asesor.",
+            $conversation,
+            $setting
+        );
+
+        return $this->makeDecision(
+            reply: $reply,
+            source: 'budget_rejection',
+            action: 'budget_reject',
+            assignTagName: 'Presupuesto Rechazado',
+            internalNote: "⚠️ Presupuesto RECHAZADO vía WhatsApp para orden #{$orden->numero_orden} ({$equipo})." . ($motivo ? " Motivo: {$motivo}" : ''),
+            budgetAction: [
+                'orden_id' => $orden->id,
+                'decision' => 'rechazar',
+                'motivo' => $motivo,
+            ],
+        );
+    }
+
+    private function startLeadCaptureDecision(
+        string $source,
+        ?int $ruleId = null,
+        ?int $assignTagId = null,
+        ?int $assignUserId = null,
+    ): array {
+        return $this->makeDecision(
+            reply: "🛠️ *Solicitud de Cotización*\nCon gusto te ayudamos. Por favor indícame la *marca y modelo* de tu equipo (ejemplo: _Samsung S23_, _iPhone 13_, _Laptop HP_):",
+            source: $source,
+            ruleId: $ruleId,
+            action: 'lead_capture',
+            nextState: 'awaiting_lead_device',
+            assignTagId: $assignTagId,
+            assignUserId: $assignUserId,
+        );
+    }
+
+    private function finishLeadCaptureDecision(
+        CrmConversation $conversation,
+        CrmBotSetting $setting,
+        string $issueText,
+    ): array {
+        $customFields = $conversation->contact?->custom_fields ?? [];
+        $dispositivo = trim((string) ($customFields['cotizacion_dispositivo'] ?? 'Equipo'));
+
+        $reply = $this->interpolate(
+            "¡Gracias {{nombre}}! 🙌 Recibimos tu solicitud de cotización:\n• Equipo: *{$dispositivo}*\n• Falla: *{$issueText}*\n\nUn técnico de *{{empresa}}* revisará tu caso y te responderá en breve.",
+            $conversation,
+            $setting
+        );
+
+        return $this->makeDecision(
+            reply: $reply,
+            source: 'state_lead_issue',
+            action: 'lead_capture',
+            nextState: null,
+            pauseBot: true,
+            assignTagName: 'Cotización',
+            internalNote: "📋 Pre-cotización capturada por Bot:\n• Equipo: {$dispositivo}\n• Falla: {$issueText}\nUsa el botón 'Crear Orden con estos datos' en la barra derecha.",
+            contactCustomFieldsMerge: [
+                'cotizacion_dispositivo' => $dispositivo,
+                'cotizacion_falla' => $issueText,
+                'cotizacion_capturada_at' => now()->toIso8601String(),
+                'cotizacion_estado' => 'pendiente',
+            ],
+        );
+    }
+
+    private function isLeadCaptureIntent(string $normalized): bool
+    {
+        $phrases = [
+            'cotizar', 'cotizacion', 'quiero reparar', 'necesito reparar',
+            'pantalla rota', 'no enciende', 'no carga', 'se mojo', 'presupuesto para',
+        ];
+
+        foreach ($phrases as $phrase) {
+            if (str_contains($normalized, $phrase)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function ruleMatches(string $normalized, string $rawText, CrmBotRule $rule): bool
     {
         $keywords = $rule->keywords ?? [];
@@ -640,6 +877,8 @@ class RuleBasedBotEngine implements BotEngineInterface
         ?int $assignUserId = null,
         ?string $internalNote = null,
         bool $markWelcomeSent = false,
+        array $contactCustomFieldsMerge = [],
+        ?array $budgetAction = null,
     ): array {
         return [
             'reply' => $reply,
@@ -653,6 +892,8 @@ class RuleBasedBotEngine implements BotEngineInterface
             'assign_user_id' => $assignUserId,
             'internal_note' => $internalNote,
             'mark_welcome_sent' => $markWelcomeSent,
+            'contact_custom_fields_merge' => $contactCustomFieldsMerge,
+            'budget_action' => $budgetAction,
         ];
     }
 }

@@ -383,7 +383,16 @@ export default function ChatPanel({
                                         </div>
                                     )}
 
-                                    {!isNote && isOutbound && !msg.metadata?.is_bot && msg.sender?.name && (
+                                    {!isNote && isOutbound && Boolean(msg.metadata?.is_system_notification) && (
+                                        <div className="flex items-center gap-1 text-[10px] font-semibold opacity-90">
+                                            <span>
+                                                🔧 Notificación FixSale
+                                                {msg.metadata?.numero_orden ? ` · #${String(msg.metadata.numero_orden)}` : ''}
+                                            </span>
+                                        </div>
+                                    )}
+
+                                    {!isNote && isOutbound && !msg.metadata?.is_bot && !msg.metadata?.is_system_notification && msg.sender?.name && (
                                         <div className="text-[10px] font-semibold opacity-80">
                                             {msg.sender.name}
                                         </div>

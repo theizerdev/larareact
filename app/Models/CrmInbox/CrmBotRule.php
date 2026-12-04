@@ -16,6 +16,7 @@ class CrmBotRule extends CrmInboxModel
         'repair_status',
         'catalog_search',
         'branch_info',
+        'lead_capture',
         'handoff_human',
     ];
 
