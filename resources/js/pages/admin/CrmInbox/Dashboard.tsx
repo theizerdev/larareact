@@ -34,9 +34,14 @@ interface DashboardData {
         resolved_conversations: number;
         unread_conversations: number;
         average_first_response_minutes: number | null;
+        first_response_sla_rate: number | null;
+        average_resolution_minutes: number | null;
+        average_waiting_customer_minutes: number;
+        average_waiting_internal_minutes: number;
+        reopened_conversations: number;
+        bot_handoffs: number;
         sla_overdue: number;
         sla_minutes: number;
-        bot_resolved: number;
         agent_resolved: number;
         whatsapp_messages_today: number;
         whatsapp_messages_last_24h: number;
@@ -197,7 +202,7 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
         {
             label: 'Respuesta promedio',
             value: data.metrics.average_first_response_minutes === null ? '—' : `${data.metrics.average_first_response_minutes} min`,
-            detail: `Objetivo SLA: ${data.metrics.sla_minutes} min`,
+            detail: `SLA de primera respuesta: ${data.metrics.first_response_sla_rate === null ? '—' : `${data.metrics.first_response_sla_rate}%`}`,
             icon: Clock3,
             color: 'text-indigo-600',
         },
@@ -374,14 +379,20 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
 
                     <Card>
                         <CardHeader>
-                            <CardTitle className="flex items-center gap-2"><Bot className="size-4" />Bot y satisfacción</CardTitle>
-                            <CardDescription>Resolución automática y experiencia del cliente</CardDescription>
+                            <CardTitle className="flex items-center gap-2"><Bot className="size-4" />Derivaciones y satisfacción</CardTitle>
+                            <CardDescription>Traspasos del bot y experiencia del cliente</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-5">
                             <div className="grid grid-cols-2 gap-3">
                                 <div className="rounded-lg bg-muted/50 p-3">
-                                    <p className="text-xs text-muted-foreground">Resueltos por bot</p>
-                                    <p className="mt-1 text-xl font-semibold">{formatNumber(data.metrics.bot_resolved)}</p>
+                                    <p className="text-xs text-muted-foreground">Derivados por bot</p>
+                                    <p className="mt-1 text-xl font-semibold">{formatNumber(data.metrics.bot_handoffs)}</p>
+                                </div>
+                                <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
+                                    <span>Resolución promedio <strong className="block text-sm text-foreground">{data.metrics.average_resolution_minutes === null ? '—' : `${formatNumber(data.metrics.average_resolution_minutes)} min`}</strong></span>
+                                    <span>Reaperturas <strong className="block text-sm text-foreground">{formatNumber(data.metrics.reopened_conversations)}</strong></span>
+                                    <span>Espera del cliente <strong className="block text-sm text-foreground">{formatNumber(data.metrics.average_waiting_customer_minutes)} min</strong></span>
+                                    <span>Espera interna <strong className="block text-sm text-foreground">{formatNumber(data.metrics.average_waiting_internal_minutes)} min</strong></span>
                                 </div>
                                 <div className="rounded-lg bg-muted/50 p-3">
                                     <p className="text-xs text-muted-foreground">Atendidos por agentes</p>

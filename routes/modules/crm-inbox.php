@@ -14,9 +14,11 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
 
     Route::middleware('can:crm_inbox.access')->group(function () {
         Route::get('/', [CrmInboxController::class, 'index'])->name('index');
+        Route::patch('/api/agents/availability', [CrmInboxController::class, 'updateAgentAvailability'])->name('agents.availability');
         Route::get('/api/conversations', [CrmInboxController::class, 'conversations'])->name('conversations');
         Route::post('/api/conversations', [CrmInboxController::class, 'startConversation'])->name('conversations.start');
         Route::post('/api/conversations/bulk-update', [CrmInboxController::class, 'bulkUpdateConversations'])->name('conversations.bulk-update');
+        Route::get('/api/conversations/{conversation}', [CrmInboxController::class, 'showConversation'])->name('conversations.show');
         Route::patch('/api/conversations/{conversation}', [CrmInboxController::class, 'updateConversation'])->name('conversations.update');
         Route::get('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'messages'])->name('conversations.messages');
         Route::post('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'sendMessage'])->name('conversations.send');
@@ -26,6 +28,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::delete('/api/scheduled-messages/{scheduledMessage}', [CrmInboxController::class, 'cancelScheduledMessage'])->name('scheduled.cancel');
         Route::post('/api/messages/{message}/react', [CrmInboxController::class, 'reactToMessage'])->name('messages.react');
         Route::post('/api/messages/{message}/forward', [CrmInboxController::class, 'forwardMessage'])->name('messages.forward');
+        Route::post('/api/messages/{message}/retry', [CrmInboxController::class, 'retryFailedMessage'])->name('messages.retry');
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');

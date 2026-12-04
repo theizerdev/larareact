@@ -24,6 +24,7 @@ import {
     Paperclip,
     PauseCircle,
     Reply,
+    RefreshCw,
     Search,
     Send,
     SmilePlus,
@@ -74,6 +75,7 @@ import type {
     CrmSucursal,
     CrmTag,
     FixSaleWhatsAppTemplate,
+    WorkflowStatus,
 } from '../types';
 import {
     formatDateSeparator,
@@ -119,6 +121,7 @@ interface ChatPanelProps {
         target: { targetConversationId?: number; phone?: string; sucursalId?: number | null },
     ) => Promise<boolean>;
     onSendLocation?: (sucursalId?: number | null) => Promise<boolean>;
+    onRetryMessage?: (messageId: number) => Promise<void>;
     onSendMessage: (payload: {
         body: string;
         isInternalNote: boolean;
@@ -129,7 +132,10 @@ interface ChatPanelProps {
     }) => Promise<boolean>;
     onUpdateConversation: (payload: {
         status?: ConversationStatus;
+        workflow_status?: WorkflowStatus;
         assigned_user_id?: number | null;
+        resolution_reason?: string;
+        assignment_reason?: string;
         tag_ids?: number[];
         bot_paused?: boolean;
     }) => Promise<void>;
@@ -186,10 +192,20 @@ function summarizeReactions(reactions: CrmMessageReaction[]): {
     return Array.from(map.values());
 }
 
-const STATUS_DOT: Record<ConversationStatus, string> = {
-    open: 'bg-emerald-500',
-    pending: 'bg-amber-500',
+const STATUS_DOT: Record<WorkflowStatus, string> = {
+    new: 'bg-sky-500',
+    in_progress: 'bg-emerald-500',
+    waiting_customer: 'bg-amber-500',
+    waiting_internal: 'bg-violet-500',
     resolved: 'bg-slate-400',
+};
+
+const WORKFLOW_STATUS_LABELS: Record<WorkflowStatus, string> = {
+    new: 'Nuevo',
+    in_progress: 'En atención',
+    waiting_customer: 'Esperando al cliente',
+    waiting_internal: 'Esperando internamente',
+    resolved: 'Resuelto',
 };
 
 function MessageStatusTicks({ status }: { status: CrmMessage['status'] }) {
@@ -288,6 +304,7 @@ export default function ChatPanel({
     onReactToMessage,
     onForwardMessage,
     onSendLocation,
+    onRetryMessage,
     onSendMessage,
     onUpdateConversation,
 }: ChatPanelProps) {
@@ -313,6 +330,7 @@ export default function ChatPanel({
     const [forwardPhone, setForwardPhone] = useState('');
     const [forwardingBusy, setForwardingBusy] = useState(false);
     const [sendingLocation, setSendingLocation] = useState(false);
+    const [retryingMessageId, setRetryingMessageId] = useState<number | null>(null);
     const [prevConvId, setPrevConvId] = useState<number | null>(conversation?.id ?? null);
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -935,17 +953,25 @@ export default function ChatPanel({
                         <SelectContent>
                             <SelectItem value="unassigned">Sin asignar</SelectItem>
                             {agents.map((ag) => (
-                                <SelectItem key={ag.id} value={String(ag.id)}>
-                                    {ag.name}
+                                <SelectItem
+                                    key={ag.id}
+                                    value={String(ag.id)}
+                                    disabled={
+                                        ag.id !== conversation.assigned_user_id
+                                        && (ag.availability === 'unavailable' || ag.open_conversations >= ag.max_open_conversations)
+                                    }
+                                >
+                                    {ag.name} · {ag.open_conversations}/{ag.max_open_conversations}
+                                    {ag.availability === 'unavailable' ? ' · No disponible' : ''}
                                 </SelectItem>
                             ))}
                         </SelectContent>
                     </Select>
 
                     <Select
-                        value={conversation.status}
+                        value={conversation.workflow_status ?? (conversation.status === 'resolved' ? 'resolved' : 'new')}
                         onValueChange={(v) =>
-                            onUpdateConversation({ status: v as ConversationStatus })
+                            onUpdateConversation({ workflow_status: v as WorkflowStatus })
                         }
                     >
                         <SelectTrigger className="h-8 w-[118px] text-xs">
@@ -953,15 +979,17 @@ export default function ChatPanel({
                                 <span
                                     className={cn(
                                         'size-2 shrink-0 rounded-full',
-                                        STATUS_DOT[conversation.status],
+                                        STATUS_DOT[conversation.workflow_status ?? 'new'],
                                     )}
                                 />
-                                <SelectValue />
+                                <span>{WORKFLOW_STATUS_LABELS[conversation.workflow_status ?? 'new']}</span>
                             </span>
                         </SelectTrigger>
                         <SelectContent>
-                            <SelectItem value="open">Abierto</SelectItem>
-                            <SelectItem value="pending">Pendiente</SelectItem>
+                            <SelectItem value="new">Nuevo</SelectItem>
+                            <SelectItem value="in_progress">En atención</SelectItem>
+                            <SelectItem value="waiting_customer">Esperando al cliente</SelectItem>
+                            <SelectItem value="waiting_internal">Esperando internamente</SelectItem>
                             <SelectItem value="resolved">Resuelto</SelectItem>
                         </SelectContent>
                     </Select>
@@ -1454,6 +1482,35 @@ export default function ChatPanel({
                                                 Mensaje sin contenido o multimedia no disponible
                                             </p>
                                         ) : null}
+
+                                        {isOutbound && msg.status === 'failed' && (
+                                            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-300/40 bg-rose-500/10 px-2 py-1.5 text-[10px] text-rose-100">
+                                                <span className="min-w-0 flex-1 break-words">
+                                                    {String(msg.metadata?.error || 'No se pudo entregar el mensaje.')}
+                                                </span>
+                                                {onRetryMessage && (
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        className="h-6 shrink-0 gap-1 border-rose-200/40 px-2 text-[10px] text-rose-50 hover:bg-rose-500/20"
+                                                        disabled={retryingMessageId === msg.id}
+                                                        onClick={async (event) => {
+                                                            event.stopPropagation();
+                                                            setRetryingMessageId(msg.id);
+                                                            try {
+                                                                await onRetryMessage(msg.id);
+                                                            } finally {
+                                                                setRetryingMessageId(null);
+                                                            }
+                                                        }}
+                                                    >
+                                                        <RefreshCw className={cn('size-3', retryingMessageId === msg.id && 'animate-spin')} />
+                                                        Reintentar
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        )}
 
                                         <div
                                             className={cn(

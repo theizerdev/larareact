@@ -12,6 +12,7 @@ use App\Models\CrmInbox\CrmTag;
 use App\Models\OrdenReparacion;
 use App\Models\OrdenReparacionHistorial;
 use App\Services\CrmInbox\Bot\Contracts\BotEngineInterface;
+use App\Services\CrmInbox\CrmConversationLifecycleService;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Support\Facades\Schema;
 
@@ -20,6 +21,7 @@ class CrmBotService
     public function __construct(
         private BotEngineInterface $engine,
         private CrmInboxService $crmInbox,
+        private CrmConversationLifecycleService $lifecycle,
     ) {}
 
     public function handleInboundMessage(CrmConversation $conversation, CrmMessage $inboundMessage): ?CrmMessage
@@ -149,6 +151,23 @@ class CrmBotService
                 ],
             ]
         );
+
+        if (($decision['action'] ?? null) === 'handoff_human') {
+            $conversation->forceFill(['bot_handoff_at' => now()])->save();
+            $this->lifecycle->transition(
+                $conversation->fresh(),
+                CrmConversation::WORKFLOW_WAITING_INTERNAL,
+                null,
+                'Derivación del bot a un asesor',
+                [
+                    'source' => 'bot_handoff',
+                    'rule_id' => $decision['rule_id'] ?? null,
+                    'reason' => 'El bot derivó la conversación a atención humana.',
+                    'inbound_message_id' => $inboundMessage->id,
+                    'bot_message_id' => $botMessage->id,
+                ],
+            );
+        }
 
         $this->crmInbox->notifyConversationUpdated($conversation->fresh());
 

@@ -154,6 +154,9 @@ export default function ConversationList({
         { key: 'all', label: 'Todos', count: counts.all },
         { key: 'mine', label: 'Míos', count: counts.mine },
         { key: 'unassigned', label: 'Sin asignar', count: counts.unassigned },
+        { key: 'new', label: 'Nuevos', count: counts.new },
+        { key: 'due_soon', label: 'Vencen pronto', count: counts.due_soon },
+        { key: 'waiting', label: 'Esperando respuesta', count: counts.waiting },
         { key: 'resolved', label: 'Resueltos', count: counts.resolved },
     ];
 
@@ -353,8 +356,7 @@ export default function ConversationList({
                 )}
             </div>
 
-            {/* Pestañas en UNA SOLA FILA sin desbordamiento ni scroll horizontal */}
-            <div className="flex w-full items-center justify-between border-b px-2">
+            <div className="flex w-full items-center gap-1 overflow-x-auto border-b px-2">
                 {tabs.map((t) => {
                     const isActive = tab === t.key;
 
@@ -364,7 +366,7 @@ export default function ConversationList({
                             type="button"
                             onClick={() => onTabChange(t.key)}
                             className={cn(
-                                'relative flex items-center justify-center gap-1 border-b-2 px-1.5 py-2.5 text-[11px] whitespace-nowrap transition-colors',
+                                'relative flex shrink-0 items-center justify-center gap-1 border-b-2 px-1.5 py-2.5 text-[11px] whitespace-nowrap transition-colors',
                                 isActive
                                     ? 'border-emerald-500 font-semibold text-foreground'
                                     : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -481,11 +483,20 @@ export default function ConversationList({
                                 : formatPhoneDisplay(conv.contact?.phone);
                         const avatarSeed = String(conv.contact?.phone || conv.contact?.name || conv.id);
                         const sla = getSlaState(conv, slaConfig, nowMs);
+                        const workflowStatus = conv.workflow_status ?? 'new';
+                        const workflowStatusLabel = {
+                            new: 'Nuevo',
+                            in_progress: 'En atención',
+                            waiting_customer: 'Esperando cliente',
+                            waiting_internal: 'Esperando internamente',
+                            resolved: 'Resuelto',
+                        }[workflowStatus];
                         const hasMeta = Boolean(
                             sla.level !== 'ok' ||
                                 conv.bot_paused ||
                                 conv.assigned_user ||
-                                conv.tags?.length,
+                                conv.tags?.length ||
+                                workflowStatus !== 'in_progress',
                         );
 
                         return (
@@ -594,6 +605,17 @@ export default function ConversationList({
 
                                     {hasMeta && (
                                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                            {workflowStatus !== 'in_progress' && (
+                                                <span className={cn(
+                                                    'inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium',
+                                                    workflowStatus === 'resolved' ? 'bg-muted text-muted-foreground' :
+                                                        workflowStatus === 'waiting_customer' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300' :
+                                                            workflowStatus === 'waiting_internal' ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300' :
+                                                                'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+                                                )}>
+                                                    {workflowStatusLabel}
+                                                </span>
+                                            )}
                                             {sla.level !== 'ok' && (
                                                 <span
                                                     className={cn(

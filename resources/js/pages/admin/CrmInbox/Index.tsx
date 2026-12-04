@@ -2,14 +2,13 @@ import { Head, Link } from '@inertiajs/react';
 import {
     Bell,
     BellOff,
-    Bot,
-    KeyRound,
     Loader2,
     MessageSquare,
     Radio,
-    Smartphone,
     Wifi,
     WifiOff,
+    UserRoundCheck,
+    UserRoundX,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -55,6 +54,7 @@ import type {
     CrmTag,
     FixSaleContextData,
     FixSaleWhatsAppTemplate,
+    WorkflowStatus,
 } from './types';
 import {
     formatPhoneDisplay,
@@ -83,7 +83,7 @@ interface CrmInboxIndexProps {
 }
 
 export default function CrmInboxIndex({
-    agents,
+    agents: initialAgents,
     sucursales,
     tags: initialTags,
     quickReplies: initialQuickReplies,
@@ -100,6 +100,7 @@ export default function CrmInboxIndex({
     currentUserId = null,
     currentUserName = null,
 }: CrmInboxIndexProps) {
+    const [agents, setAgents] = useState(initialAgents);
     const csrfToken =
         typeof document !== 'undefined'
             ? document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
@@ -112,6 +113,9 @@ export default function CrmInboxIndex({
         unassigned: 0,
         resolved: 0,
         unread_total: 0,
+        new: 0,
+        due_soon: 0,
+        waiting: 0,
     });
     const [selectedConversation, setSelectedConversation] = useState<CrmConversation | null>(null);
     const [messages, setMessages] = useState<CrmMessage[]>([]);
@@ -134,6 +138,24 @@ export default function CrmInboxIndex({
 
     const [integrationsOpen, setIntegrationsOpen] = useState(false);
     const [botModalOpen, setBotModalOpen] = useState(false);
+    const [agentAvailability, setAgentAvailability] = useState<'available' | 'unavailable'>(
+        initialAgents.find((agent) => agent.id === currentUserId)?.availability ?? 'available',
+    );
+    const [availabilityUpdating, setAvailabilityUpdating] = useState(false);
+    const [pendingDecision, setPendingDecision] = useState<{
+        type: 'resolve' | 'reassign' | 'bulk-resolve' | 'bulk-reassign';
+        payload: {
+            workflow_status?: WorkflowStatus;
+            assigned_user_id?: number | null;
+            status?: ConversationStatus;
+            tag_ids?: number[];
+            bot_paused?: boolean;
+            conversation_ids?: number[];
+            action?: 'assign' | 'status' | 'add_tag' | 'remove_tag';
+            tag_id?: number;
+        };
+    } | null>(null);
+    const [decisionReason, setDecisionReason] = useState('');
     const [botEnabled, setBotEnabled] = useState(initialBotEnabled);
     const [slaConfigState, setSlaConfigState] = useState<CrmSlaConfig>(
         initialSlaConfig ?? { warning_minutes: 10, critical_minutes: 30 },
@@ -265,6 +287,12 @@ export default function CrmInboxIndex({
                 const json = await res.json();
 
                 setConversations(json.conversations ?? []);
+                if (json.agent_loads) {
+                    setAgents((current) => current.map((agent) => ({
+                        ...agent,
+                        open_conversations: Number(json.agent_loads[agent.id] ?? 0),
+                    })));
+                }
 
                 if (json.counts) {
                     const nextUnread = Number(json.counts.unread_total ?? 0);
@@ -544,6 +572,22 @@ export default function CrmInboxIndex({
             (payload: { conversation?: CrmConversation; message?: CrmMessage }) => {
                 appendMessageIfActive(payload.conversation, payload.message);
 
+                if (
+                    currentUserId
+                    && payload.message?.metadata?.assigned_user_id === currentUserId
+                    && payload.conversation
+                ) {
+                    const assignedChatName = payload.conversation.contact?.name || 'una conversación';
+                    toast.info(`Te asignaron el chat de ${assignedChatName}`);
+                    if (document.visibilityState !== 'visible') {
+                        showDesktopNotification(
+                            'Nueva conversación asignada',
+                            `Se te asignó el chat de ${assignedChatName}`,
+                            () => handleSelectConversationRef.current(payload.conversation!),
+                        );
+                    }
+                }
+
                 const sentScheduledId = payload.message?.metadata?.scheduled_message_id;
 
                 if (
@@ -571,6 +615,18 @@ export default function CrmInboxIndex({
                         prev.map((m) =>
                             m.id === payload.message_id ? { ...m, status: payload.status } : m,
                         ),
+                    );
+
+                    channel.listen(
+                        '.agent.availability',
+                        (payload: { user_id: number; availability: 'available' | 'unavailable' }) => {
+                            setAgents((current) => current.map((agent) =>
+                                agent.id === payload.user_id ? { ...agent, availability: payload.availability } : agent
+                            ));
+                            if (payload.user_id === currentUserId) {
+                                setAgentAvailability(payload.availability);
+                            }
+                        },
                     );
                 }
             },
@@ -714,6 +770,18 @@ export default function CrmInboxIndex({
         },
         [fetchMessages, fetchContactContext],
     );
+
+    const handleOpenConversation = useCallback(async (conversationId: number) => {
+        const response = await fetch(`/admin/crm-inbox/api/conversations/${conversationId}`, {
+            headers: { Accept: 'application/json' },
+        });
+        const json = await response.json();
+        if (!response.ok || !json.conversation) {
+            toast.error(json.message || 'No se pudo abrir la conversación anterior');
+            return;
+        }
+        handleSelectConversation(json.conversation);
+    }, [handleSelectConversation]);
 
     useEffect(() => {
         handleSelectConversationRef.current = handleSelectConversation;
@@ -955,13 +1023,46 @@ export default function CrmInboxIndex({
 
     const handleUpdateConversation = async (payload: {
         status?: ConversationStatus;
+        workflow_status?: WorkflowStatus;
         assigned_user_id?: number | null;
+        resolution_reason?: string;
+        assignment_reason?: string;
         tag_ids?: number[];
         bot_paused?: boolean;
     }) => {
         if (!selectedConversation) {
             return;
         }
+
+        if (payload.workflow_status === 'resolved' && !payload.resolution_reason) {
+            setPendingDecision({ type: 'resolve', payload });
+            setDecisionReason('');
+            return;
+        }
+        if (
+            payload.assigned_user_id != null
+            && selectedConversation.assigned_user_id != null
+            && payload.assigned_user_id !== selectedConversation.assigned_user_id
+            && !payload.assignment_reason
+        ) {
+            setPendingDecision({ type: 'reassign', payload });
+            setDecisionReason('');
+            return;
+        }
+
+        await submitConversationUpdate(payload);
+    };
+
+    const submitConversationUpdate = async (payload: {
+        status?: ConversationStatus;
+        workflow_status?: WorkflowStatus;
+        assigned_user_id?: number | null;
+        resolution_reason?: string;
+        assignment_reason?: string;
+        tag_ids?: number[];
+        bot_paused?: boolean;
+    }) => {
+        if (!selectedConversation) return;
 
         const res = await fetch(`/admin/crm-inbox/api/conversations/${selectedConversation.id}`, {
             method: 'PATCH',
@@ -979,7 +1080,36 @@ export default function CrmInboxIndex({
             fetchMessages(selectedConversation.id, true);
             fetchConversations(true);
             toast.success('Conversación actualizada');
+        } else {
+            toast.error(json.message || 'No se pudo actualizar la conversación');
         }
+    };
+
+    const handleConfirmDecision = async () => {
+        if (!pendingDecision || !decisionReason.trim()) return;
+
+        const decision = pendingDecision;
+        const reason = decisionReason.trim();
+        setPendingDecision(null);
+        setDecisionReason('');
+        if (decision.type === 'bulk-resolve' || decision.type === 'bulk-reassign') {
+            const payload = decision.payload as {
+                conversation_ids: number[];
+                action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
+                assigned_user_id?: number | null;
+                status?: ConversationStatus;
+                tag_id?: number;
+            };
+            await handleBulkUpdate(decision.type === 'bulk-resolve'
+                ? { ...payload, resolution_reason: reason }
+                : { ...payload, assignment_reason: reason });
+            return;
+        }
+
+        const payload = decision.type === 'resolve'
+            ? { ...decision.payload, resolution_reason: reason }
+            : { ...decision.payload, assignment_reason: reason };
+        await submitConversationUpdate(payload);
     };
 
     const handleBulkUpdate = async (payload: {
@@ -987,8 +1117,27 @@ export default function CrmInboxIndex({
         action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
         assigned_user_id?: number | null;
         status?: ConversationStatus;
+        resolution_reason?: string;
+        assignment_reason?: string;
         tag_id?: number;
     }): Promise<boolean> => {
+        const needsResolutionReason = payload.action === 'status' && payload.status === 'resolved';
+        const needsAssignmentReason = payload.action === 'assign'
+            && payload.assigned_user_id != null
+            && conversations.some((conversation) =>
+                payload.conversation_ids.includes(conversation.id)
+                && conversation.assigned_user_id != null
+                && conversation.assigned_user_id !== payload.assigned_user_id
+            );
+        if (needsResolutionReason || needsAssignmentReason) {
+            setPendingDecision({
+                type: needsResolutionReason ? 'bulk-resolve' : 'bulk-reassign',
+                payload,
+            });
+            setDecisionReason('');
+            return true;
+        }
+
         const res = await fetch('/admin/crm-inbox/api/conversations/bulk-update', {
             method: 'POST',
             headers: {
@@ -1018,6 +1167,30 @@ export default function CrmInboxIndex({
         toast.success(`Se actualizaron ${json.updated_count ?? payload.conversation_ids.length} conversaciones`);
 
         return true;
+    };
+
+    const handleToggleAvailability = async () => {
+        const nextAvailability = agentAvailability === 'available' ? 'unavailable' : 'available';
+        setAvailabilityUpdating(true);
+        try {
+            const response = await fetch('/admin/crm-inbox/api/agents/availability', {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({ availability: nextAvailability }),
+            });
+            const json = await response.json();
+            if (!response.ok) throw new Error(json.message || 'No se pudo actualizar tu disponibilidad');
+            setAgentAvailability(nextAvailability);
+            toast.success(nextAvailability === 'available' ? 'Ahora apareces disponible' : 'Te marcaste como no disponible');
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'No se pudo actualizar tu disponibilidad');
+        } finally {
+            setAvailabilityUpdating(false);
+        }
     };
 
     const handleReactToMessage = async (messageId: number, emoji: string) => {
@@ -1118,6 +1291,29 @@ export default function CrmInboxIndex({
         toast.success('Ubicación enviada al chat');
 
         return true;
+    };
+
+    const handleRetryMessage = async (messageId: number) => {
+        const response = await fetch(`/admin/crm-inbox/api/messages/${messageId}/retry`, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+        });
+        const json = await response.json();
+        if (json.message && typeof json.message === 'object') {
+            setMessages((current) => current.some((message) => message.id === json.message.id)
+                ? current
+                : [...current, json.message]);
+        }
+        if (!response.ok) {
+            toast.error(typeof json.message === 'string'
+                ? json.message
+                : json.message?.metadata?.error || 'No se pudo reenviar el mensaje');
+            return;
+        }
+        toast.success('Mensaje reenviado a WhatsApp');
     };
 
     const handleSaveContact = async (payload: {
@@ -1379,6 +1575,27 @@ export default function CrmInboxIndex({
 
                     {/* Botones de herramientas bien espaciados */}
                     <div className="flex flex-wrap items-center gap-2">
+                        {currentUserId && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className={cn(
+                                    'h-8 gap-1.5 px-2.5 text-xs',
+                                    agentAvailability === 'available'
+                                        ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                        : 'text-muted-foreground',
+                                )}
+                                onClick={handleToggleAvailability}
+                                disabled={availabilityUpdating}
+                                title="Cambiar si Round-Robin puede asignarte chats"
+                            >
+                                {agentAvailability === 'available'
+                                    ? <UserRoundCheck className="size-3.5" />
+                                    : <UserRoundX className="size-3.5" />}
+                                {availabilityUpdating ? 'Guardando…' : agentAvailability === 'available' ? 'Disponible' : 'No disponible'}
+                            </Button>
+                        )}
                         <Button
                             type="button"
                             size="icon"
@@ -1477,6 +1694,7 @@ export default function CrmInboxIndex({
                             onReactToMessage={handleReactToMessage}
                             onForwardMessage={handleForwardMessage}
                             onSendLocation={handleSendLocation}
+                            onRetryMessage={handleRetryMessage}
                             onSendMessage={handleSendMessage}
                             onUpdateConversation={handleUpdateConversation}
                         />
@@ -1509,6 +1727,7 @@ export default function CrmInboxIndex({
                                 onDeleteTag={handleDeleteTag}
                                 onCreateQuickReply={handleCreateQuickReply}
                                 onDeleteQuickReply={handleDeleteQuickReply}
+                                onOpenConversation={handleOpenConversation}
                             />
                         </aside>
                     )}
@@ -1597,6 +1816,53 @@ export default function CrmInboxIndex({
                             </Button>
                         </DialogFooter>
                     </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog
+                open={pendingDecision !== null}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setPendingDecision(null);
+                        setDecisionReason('');
+                    }
+                }}
+            >
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {pendingDecision?.type === 'resolve' || pendingDecision?.type === 'bulk-resolve'
+                                ? 'Resolver conversación'
+                                : 'Reasignar conversación'}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {pendingDecision?.type === 'resolve' || pendingDecision?.type === 'bulk-resolve'
+                                ? 'El motivo quedará registrado en el historial del chat.'
+                                : 'Indica el motivo para que el equipo tenga contexto del traspaso.'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-2">
+                        <Label htmlFor="conversation-action-reason">Motivo *</Label>
+                        <Textarea
+                            id="conversation-action-reason"
+                            value={decisionReason}
+                            onChange={(event) => setDecisionReason(event.target.value)}
+                            rows={3}
+                            maxLength={1000}
+                            autoFocus
+                            placeholder={pendingDecision?.type === 'resolve' || pendingDecision?.type === 'bulk-resolve'
+                                ? 'Ej.: Solicitud resuelta y confirmada por el cliente'
+                                : 'Ej.: Cambio de turno o especialidad requerida'}
+                        />
+                    </div>
+                    <DialogFooter>
+                        <Button type="button" variant="outline" onClick={() => setPendingDecision(null)}>Cancelar</Button>
+                        <Button type="button" onClick={handleConfirmDecision} disabled={!decisionReason.trim()}>
+                            {pendingDecision?.type === 'resolve' || pendingDecision?.type === 'bulk-resolve'
+                                ? 'Resolver chat'
+                                : 'Confirmar reasignación'}
+                        </Button>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
 

@@ -6,6 +6,7 @@ import {
     CornerDownLeft,
     ExternalLink,
     FileText,
+    History,
     Loader2,
     Plus,
     ReceiptText,
@@ -62,9 +63,10 @@ interface ContactContextPanelProps {
     onDeleteTag?: (id: number) => Promise<void>;
     onCreateQuickReply: (shortcut: string, title: string, body: string) => Promise<void>;
     onDeleteQuickReply: (id: number) => Promise<void>;
+    onOpenConversation: (id: number) => Promise<void>;
 }
 
-type ContextTab = 'fixsale' | 'profile' | 'tools';
+type ContextTab = 'fixsale' | 'history' | 'profile' | 'tools';
 
 const TAG_SWATCHES = [
     '#10b981',
@@ -95,6 +97,7 @@ export default function ContactContextPanel({
     onDeleteTag,
     onCreateQuickReply,
     onDeleteQuickReply,
+    onOpenConversation,
 }: ContactContextPanelProps) {
     const [activeTab, setActiveTab] = useState<ContextTab>('fixsale');
     const [name, setName] = useState(contact?.name ?? '');
@@ -301,6 +304,7 @@ export default function ContactContextPanel({
             count: fixSaleContext?.ordenes_reparacion?.length || undefined,
         },
         { key: 'profile', label: 'Perfil', icon: User },
+        { key: 'history', label: 'Historial', icon: History, count: fixSaleContext?.conversation_history?.length || undefined },
         { key: 'tools', label: 'Herramientas', icon: Sliders },
     ];
 
@@ -741,6 +745,70 @@ export default function ContactContextPanel({
                                     </div>
                                 )}
                             </>
+                        )}
+                    </div>
+                )}
+
+                {activeTab === 'history' && (
+                    <div className="space-y-3">
+                        <div>
+                            <h4 className="text-sm font-semibold">Conversaciones anteriores</h4>
+                            <p className="text-xs text-muted-foreground">Últimos chats del contacto y su resultado.</p>
+                        </div>
+                        {fixSaleContext?.conversation_history?.filter((item) => item.id !== conversationId).length ? (
+                            fixSaleContext.conversation_history
+                                .filter((item) => item.id !== conversationId)
+                                .map((item) => (
+                                    <div key={item.id} className="space-y-2 rounded-xl border p-3">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                                <p className="text-xs font-semibold">
+                                                    {item.workflow_status === 'resolved'
+                                                        ? 'Resuelto'
+                                                        : item.workflow_status === 'waiting_customer'
+                                                          ? 'Esperando al cliente'
+                                                          : item.workflow_status === 'waiting_internal'
+                                                            ? 'Esperando internamente'
+                                                            : item.workflow_status === 'in_progress'
+                                                              ? 'En atención'
+                                                              : 'Nuevo'}
+                                                </p>
+                                                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                                    {item.last_message_at
+                                                        ? new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.last_message_at))
+                                                        : 'Sin actividad registrada'}
+                                                    {item.sucursal?.nombre ? ` · ${item.sucursal.nombre}` : ''}
+                                                </p>
+                                            </div>
+                                            <Badge variant="outline" className="shrink-0 text-[10px]">
+                                                {item.messages_count} mensajes
+                                            </Badge>
+                                        </div>
+                                        {item.last_message_preview && (
+                                            <p className="line-clamp-2 text-xs text-muted-foreground">{item.last_message_preview}</p>
+                                        )}
+                                        {item.resolution_reason && (
+                                            <p className="text-[11px] text-muted-foreground">Cierre: {item.resolution_reason}</p>
+                                        )}
+                                        {item.assigned_user && (
+                                            <p className="text-[11px] text-muted-foreground">Asesor: {item.assigned_user.name}</p>
+                                        )}
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 w-full gap-1.5 text-[11px]"
+                                            onClick={() => void onOpenConversation(item.id)}
+                                        >
+                                            <ExternalLink className="size-3" />
+                                            Abrir conversación
+                                        </Button>
+                                    </div>
+                                ))
+                        ) : (
+                            <div className="rounded-xl border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
+                                No hay otras conversaciones registradas para este contacto.
+                            </div>
                         )}
                     </div>
                 )}

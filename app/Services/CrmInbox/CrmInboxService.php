@@ -24,6 +24,7 @@ use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use App\Services\WhatsAppService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -33,6 +34,7 @@ class CrmInboxService
 {
     public function __construct(
         private ChannelAdapterInterface $channelAdapter,
+        private CrmConversationLifecycleService $lifecycle,
     ) {}
 
     /**
@@ -160,8 +162,8 @@ class CrmInboxService
             'last_message_at' => now(),
             'last_customer_message_at' => now(),
         ];
-        if ($conversation->status === CrmConversation::STATUS_RESOLVED) {
-            $convUpdates['status'] = CrmConversation::STATUS_OPEN;
+        if ($conversation->first_customer_message_at === null) {
+            $convUpdates['first_customer_message_at'] = now();
         }
         if ($instance !== '' && empty($conversation->instance_name)) {
             $convUpdates['instance_name'] = $instance;
@@ -175,6 +177,22 @@ class CrmInboxService
             }
         }
         $conversation->update($convUpdates);
+        $conversation->refresh();
+        if (in_array($conversation->workflow_status, [
+            CrmConversation::WORKFLOW_RESOLVED,
+            CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+            CrmConversation::WORKFLOW_WAITING_INTERNAL,
+        ], true)) {
+            $this->lifecycle->transition(
+                $conversation,
+                $conversation->assigned_user_id
+                    ? CrmConversation::WORKFLOW_IN_PROGRESS
+                    : CrmConversation::WORKFLOW_NEW,
+                null,
+                'Nueva respuesta del cliente',
+                ['source' => 'inbound_message']
+            );
+        }
         $conversation->refresh();
 
         if ($roundRobinAgentId !== null) {
@@ -451,6 +469,7 @@ class CrmInboxService
             'audio_duration' => $audioDuration > 0 ? $audioDuration : null,
             'document_source' => $options['document_source'] ?? null,
             'scheduled_message_id' => ! empty($options['scheduled_message_id']) ? (int) $options['scheduled_message_id'] : null,
+            'retry_of_message_id' => ! empty($options['retry_of_message_id']) ? (int) $options['retry_of_message_id'] : null,
             'is_forwarded' => ! empty($options['is_forwarded']) ? true : null,
         ]);
 
@@ -495,11 +514,26 @@ class CrmInboxService
             $convUpdates['bot_paused_until'] = now()->addMinutes($pauseMinutes);
             $convUpdates['bot_state'] = null;
             $convUpdates['last_agent_reply_at'] = now();
+            if ($conversation->first_customer_message_at !== null && $conversation->first_agent_response_at === null) {
+                $convUpdates['first_agent_response_at'] = now();
+            }
         }
         if (empty($conversation->instance_name) && ! empty($result['instance_name'])) {
             $convUpdates['instance_name'] = $result['instance_name'];
         }
         $conversation->update($convUpdates);
+        if (! $isBot && $senderUserId !== null && in_array($conversation->workflow_status, [
+            CrmConversation::WORKFLOW_NEW,
+            CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+        ], true)) {
+            $this->lifecycle->transition(
+                $conversation,
+                CrmConversation::WORKFLOW_IN_PROGRESS,
+                $senderUserId,
+                null,
+                ['source' => 'agent_reply']
+            );
+        }
         $contact->update(['last_interaction_at' => now()]);
         $conversation->refresh();
 
@@ -1357,17 +1391,53 @@ class CrmInboxService
             }
 
             $candidates = array_values(array_map('intval', $candidates));
+            $presenceByUser = DB::table('crm_agent_availability')
+                ->whereIn('user_id', $candidates)
+                ->get()
+                ->keyBy('user_id');
+            $activeLoads = CrmConversation::query()
+                ->where('empresa_id', $empresaId)
+                ->whereIn('assigned_user_id', $candidates)
+                ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED)
+                ->selectRaw('assigned_user_id, COUNT(*) as total')
+                ->groupBy('assigned_user_id')
+                ->pluck('total', 'assigned_user_id');
+
+            $eligibleCandidates = array_values(array_filter($candidates, function (int $candidateId) use ($presenceByUser, $activeLoads): bool {
+                $presence = $presenceByUser->get($candidateId);
+                $availability = $presence?->availability ?? 'available';
+                $capacity = (int) ($presence?->max_open_conversations ?? 10);
+                $load = (int) $activeLoads->get($candidateId, 0);
+
+                return $availability === 'available' && $load < $capacity;
+            }));
+            if ($eligibleCandidates === []) {
+                return null;
+            }
+
             $lastId = $setting->auto_assign_last_user_id ? (int) $setting->auto_assign_last_user_id : null;
             $nextIndex = 0;
 
             if ($lastId !== null) {
-                $pos = array_search($lastId, $candidates, true);
+                $pos = array_search($lastId, $eligibleCandidates, true);
                 if ($pos !== false) {
-                    $nextIndex = ($pos + 1) % count($candidates);
+                    $nextIndex = ($pos + 1) % count($eligibleCandidates);
                 }
             }
 
-            $selectedId = $candidates[$nextIndex];
+            $minimumLoad = min(array_map(
+                fn (int $candidateId): int => (int) $activeLoads->get($candidateId, 0),
+                $eligibleCandidates
+            ));
+            $leastLoaded = array_values(array_filter(
+                $eligibleCandidates,
+                fn (int $candidateId): bool => (int) $activeLoads->get($candidateId, 0) === $minimumLoad
+            ));
+            $roundRobinOrder = array_merge(
+                array_slice($eligibleCandidates, $nextIndex),
+                array_slice($eligibleCandidates, 0, $nextIndex)
+            );
+            $selectedId = current(array_values(array_intersect($roundRobinOrder, $leastLoaded)));
             $setting->update(['auto_assign_last_user_id' => $selectedId]);
 
             return $selectedId;

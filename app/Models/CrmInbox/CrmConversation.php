@@ -16,6 +16,36 @@ class CrmConversation extends CrmInboxModel
     public const STATUS_PENDING = 'pending';
     public const STATUS_RESOLVED = 'resolved';
 
+    public const WORKFLOW_NEW = 'new';
+    public const WORKFLOW_IN_PROGRESS = 'in_progress';
+    public const WORKFLOW_WAITING_CUSTOMER = 'waiting_customer';
+    public const WORKFLOW_WAITING_INTERNAL = 'waiting_internal';
+    public const WORKFLOW_RESOLVED = 'resolved';
+    public const WORKFLOW_STATUSES = [
+        self::WORKFLOW_NEW,
+        self::WORKFLOW_IN_PROGRESS,
+        self::WORKFLOW_WAITING_CUSTOMER,
+        self::WORKFLOW_WAITING_INTERNAL,
+        self::WORKFLOW_RESOLVED,
+    ];
+
+    protected static function booted(): void
+    {
+        static::saving(function (self $conversation): void {
+            if ($conversation->isDirty('workflow_status')) {
+                return;
+            }
+
+            if ($conversation->isDirty('status') || ! $conversation->exists) {
+                $conversation->workflow_status = match ($conversation->status) {
+                    self::STATUS_RESOLVED => self::WORKFLOW_RESOLVED,
+                    self::STATUS_PENDING => self::WORKFLOW_WAITING_CUSTOMER,
+                    default => self::WORKFLOW_NEW,
+                };
+            }
+        });
+    }
+
     protected $fillable = [
         'empresa_id',
         'sucursal_id',
@@ -24,6 +54,16 @@ class CrmConversation extends CrmInboxModel
         'contact_id',
         'assigned_user_id',
         'status',
+        'workflow_status',
+        'workflow_status_entered_at',
+        'resolution_reason',
+        'resolved_at',
+        'first_customer_message_at',
+        'first_agent_response_at',
+        'waiting_customer_minutes',
+        'waiting_internal_minutes',
+        'reopens_count',
+        'bot_handoff_at',
         'unread_count',
         'last_message_preview',
         'last_message_at',
@@ -45,6 +85,14 @@ class CrmConversation extends CrmInboxModel
             'last_message_at' => 'datetime',
             'last_customer_message_at' => 'datetime',
             'last_agent_reply_at' => 'datetime',
+            'workflow_status_entered_at' => 'datetime',
+            'resolved_at' => 'datetime',
+            'first_customer_message_at' => 'datetime',
+            'first_agent_response_at' => 'datetime',
+            'bot_handoff_at' => 'datetime',
+            'waiting_customer_minutes' => 'integer',
+            'waiting_internal_minutes' => 'integer',
+            'reopens_count' => 'integer',
             'bot_paused' => 'boolean',
             'bot_paused_until' => 'datetime',
             'bot_last_replied_at' => 'datetime',

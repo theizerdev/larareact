@@ -3,6 +3,9 @@ export interface CrmAgent {
     name: string;
     email: string;
     sucursal_id: number | null;
+    availability: 'available' | 'unavailable';
+    max_open_conversations: number;
+    open_conversations: number;
 }
 
 export interface CrmSucursal {
@@ -46,6 +49,12 @@ export interface CrmContact {
 }
 
 export type ConversationStatus = 'open' | 'pending' | 'resolved';
+export type WorkflowStatus =
+    | 'new'
+    | 'in_progress'
+    | 'waiting_customer'
+    | 'waiting_internal'
+    | 'resolved';
 
 export interface CrmConversation {
     id: number;
@@ -56,6 +65,15 @@ export interface CrmConversation {
     contact_id: number;
     assigned_user_id: number | null;
     status: ConversationStatus;
+    workflow_status: WorkflowStatus;
+    workflow_status_entered_at: string | null;
+    resolution_reason: string | null;
+    resolved_at: string | null;
+    first_customer_message_at: string | null;
+    first_agent_response_at: string | null;
+    waiting_customer_minutes: number;
+    waiting_internal_minutes: number;
+    reopens_count: number;
     unread_count: number;
     last_message_preview: string | null;
     last_message_at: string | null;
@@ -168,6 +186,19 @@ export interface FixSaleContextData {
     cliente: FixSaleClienteContext | null;
     ordenes_reparacion: FixSaleOrdenReparacionContext[];
     ventas_recientes: FixSaleVentaContext[];
+    conversation_history?: CrmConversationHistoryItem[];
+}
+
+export interface CrmConversationHistoryItem {
+    id: number;
+    status: ConversationStatus;
+    workflow_status: WorkflowStatus;
+    last_message_at: string | null;
+    last_message_preview: string | null;
+    resolution_reason: string | null;
+    messages_count: number;
+    sucursal?: { id: number; nombre: string } | null;
+    assigned_user?: { id: number; name: string } | null;
 }
 
 export interface FixSaleWhatsAppTemplate {
@@ -327,7 +358,7 @@ export interface CrmWebhookRecord {
     sucursal?: { id: number; nombre: string } | null;
 }
 
-export type ConversationTab = 'all' | 'mine' | 'unassigned' | 'resolved';
+export type ConversationTab = 'all' | 'mine' | 'unassigned' | 'new' | 'due_soon' | 'waiting' | 'resolved';
 
 export interface ConversationCounts {
     all: number;
@@ -335,4 +366,7 @@ export interface ConversationCounts {
     unassigned: number;
     resolved: number;
     unread_total: number;
+    new: number;
+    due_soon: number;
+    waiting: number;
 }

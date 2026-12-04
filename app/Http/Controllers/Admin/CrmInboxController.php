@@ -21,11 +21,13 @@ use App\Models\Sucursal;
 use App\Models\User;
 use App\Models\WhatsAppTemplate;
 use App\Services\CrmInbox\CrmDocumentPdfService;
+use App\Services\CrmInbox\CrmConversationLifecycleService;
 use App\Services\CrmInbox\CrmFollowupService;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -95,18 +97,49 @@ class CrmInboxController extends Controller
             })
             ->count();
 
-        $driver = \Illuminate\Support\Facades\DB::connection(
-            config('database.default') === 'sqlite' ? 'sqlite' : 'landlord'
-        )->getDriverName();
-        $responseTimeExpression = $driver === 'sqlite'
-            ? 'AVG((julianday(last_agent_reply_at) - julianday(last_customer_message_at)) * 1440)'
-            : 'AVG(TIMESTAMPDIFF(SECOND, last_customer_message_at, last_agent_reply_at) / 60)';
-        $averageFirstResponseMinutes = (clone $conversationBase)
-            ->whereNotNull('last_customer_message_at')
-            ->whereNotNull('last_agent_reply_at')
-            ->whereColumn('last_agent_reply_at', '>=', 'last_customer_message_at')
-            ->selectRaw("{$responseTimeExpression} as average_response_minutes")
-            ->value('average_response_minutes');
+        $startDate = $now->copy()->subDays($period - 1)->startOfDay();
+        $driver = DB::connection(config('database.default') === 'sqlite' ? 'sqlite' : 'landlord')->getDriverName();
+        $firstResponseExpression = $driver === 'sqlite'
+            ? '(julianday(first_agent_response_at) - julianday(first_customer_message_at)) * 1440'
+            : 'TIMESTAMPDIFF(SECOND, first_customer_message_at, first_agent_response_at) / 60';
+        $firstResponseQuery = (clone $conversationBase)
+            ->whereNotNull('first_customer_message_at')
+            ->whereNotNull('first_agent_response_at')
+            ->whereColumn('first_agent_response_at', '>=', 'first_customer_message_at')
+            ->where('first_customer_message_at', '>=', $startDate);
+        $averageFirstResponseMinutes = (clone $firstResponseQuery)
+            ->selectRaw("AVG({$firstResponseExpression}) as average_minutes")
+            ->value('average_minutes');
+        $firstResponseCount = (clone $firstResponseQuery)->count();
+        $withinSlaCount = (clone $firstResponseQuery)
+            ->whereRaw("{$firstResponseExpression} <= ?", [$slaMinutes])
+            ->count();
+        $firstResponseSlaRate = $firstResponseCount > 0
+            ? round($withinSlaCount / $firstResponseCount * 100, 1)
+            : null;
+
+        $resolutionExpression = $driver === 'sqlite'
+            ? '(julianday(resolved_at) - julianday(created_at)) * 1440'
+            : 'TIMESTAMPDIFF(SECOND, created_at, resolved_at) / 60';
+        $resolvedQuery = (clone $conversationBase)
+            ->whereNotNull('resolved_at')
+            ->whereColumn('resolved_at', '>=', 'created_at')
+            ->where('resolved_at', '>=', $startDate);
+        $averageResolutionMinutes = ($resolvedQuery->count() > 0)
+            ? round((float) (clone $resolvedQuery)->selectRaw("AVG({$resolutionExpression}) as average_minutes")->value('average_minutes'), 1)
+            : null;
+        $botHandoffs = DB::table('crm_conversation_events')
+            ->where('empresa_id', $empresaId)
+            ->where('event_type', 'bot_handoff')
+            ->where('created_at', '>=', $startDate)
+            ->where('created_at', '<=', $now)
+            ->count();
+        $reopenedConversations = DB::table('crm_conversation_events')
+            ->where('empresa_id', $empresaId)
+            ->where('event_type', 'reopened')
+            ->where('created_at', '>=', $startDate)
+            ->where('created_at', '<=', $now)
+            ->count();
 
         $agentRows = (clone $conversationBase)
             ->whereNotNull('assigned_user_id')
@@ -127,12 +160,6 @@ class CrmInboxController extends Controller
             'resolved' => (int) $row->resolved,
         ])->all();
 
-        $botResolved = (clone $conversationBase)
-            ->where('status', CrmConversation::STATUS_RESOLVED)
-            ->whereNotNull('bot_last_replied_at')
-            ->count();
-
-        $startDate = $now->copy()->subDays($period - 1)->startOfDay();
         $trendRows = CrmMessage::query()
             ->join('crm_conversations', 'crm_conversations.id', '=', 'crm_messages.conversation_id')
             ->where('crm_conversations.empresa_id', $empresaId)
@@ -189,10 +216,19 @@ class CrmInboxController extends Controller
                 'resolved_conversations' => (int) $conversationSummary->resolved_conversations,
                 'unread_conversations' => (int) $conversationSummary->unread_conversations,
                 'average_first_response_minutes' => $averageFirstResponseMinutes !== null ? round((float) $averageFirstResponseMinutes, 1) : null,
+                'first_response_sla_rate' => $firstResponseSlaRate,
+                'average_resolution_minutes' => $averageResolutionMinutes,
+                'average_waiting_customer_minutes' => round((float) (clone $conversationBase)
+                    ->where('created_at', '>=', $startDate)
+                    ->avg('waiting_customer_minutes'), 1),
+                'average_waiting_internal_minutes' => round((float) (clone $conversationBase)
+                    ->where('created_at', '>=', $startDate)
+                    ->avg('waiting_internal_minutes'), 1),
+                'reopened_conversations' => $reopenedConversations,
+                'bot_handoffs' => $botHandoffs,
                 'sla_overdue' => $slaOverdue,
                 'sla_minutes' => $slaMinutes,
-                'bot_resolved' => $botResolved,
-                'agent_resolved' => max(0, (int) $conversationSummary->resolved_conversations - $botResolved),
+                'agent_resolved' => $resolvedQuery->count(),
                 'whatsapp_messages_today' => (int) $todayMessages->count(),
                 'whatsapp_messages_last_24h' => (int) $recentMessages->count(),
                 'whatsapp_inbound_last_24h' => (int) (clone $recentMessages)->where('crm_messages.direction', CrmMessage::DIRECTION_INBOUND)->count(),
@@ -223,6 +259,23 @@ class CrmInboxController extends Controller
             ->where('empresa_id', $empresaId)
             ->orderBy('name')
             ->get(['id', 'name', 'email', 'sucursal_id']);
+        $availability = DB::table('crm_agent_availability')
+            ->where('empresa_id', $empresaId)
+            ->get()
+            ->keyBy('user_id');
+        $activeLoads = CrmConversation::query()
+            ->where('empresa_id', $empresaId)
+            ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED)
+            ->whereNotNull('assigned_user_id')
+            ->selectRaw('assigned_user_id, COUNT(*) as total')
+            ->groupBy('assigned_user_id')
+            ->pluck('total', 'assigned_user_id');
+        $agents->each(function (User $agent) use ($availability, $activeLoads): void {
+            $presence = $availability->get($agent->id);
+            $agent->setAttribute('availability', $presence?->availability ?? 'available');
+            $agent->setAttribute('max_open_conversations', (int) ($presence?->max_open_conversations ?? 10));
+            $agent->setAttribute('open_conversations', (int) $activeLoads->get($agent->id, 0));
+        });
 
         $sucursales = Sucursal::withoutGlobalScopes()
             ->where('empresa_id', $empresaId)
@@ -311,12 +364,37 @@ class CrmInboxController extends Controller
 
         $baseQuery = CrmConversation::query()->where('empresa_id', $empresaId);
 
+        $slaSetting = CrmBotSetting::resolveFor($empresaId);
+        $warningMinutes = max(1, (int) ($slaSetting?->sla_warning_minutes ?: 10));
+        $criticalMinutes = max($warningMinutes + 1, (int) ($slaSetting?->sla_critical_minutes ?: 30));
+        $active = fn () => (clone $baseQuery)->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED);
+        $waiting = fn () => (clone $baseQuery)->whereIn('workflow_status', [
+            CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+            CrmConversation::WORKFLOW_WAITING_INTERNAL,
+        ]);
+        $needsReply = fn () => (clone $baseQuery)
+            ->whereIn('workflow_status', [
+                CrmConversation::WORKFLOW_NEW,
+                CrmConversation::WORKFLOW_IN_PROGRESS,
+            ])
+            ->whereNotNull('last_customer_message_at')
+            ->where(function ($query) {
+                $query->whereNull('last_agent_reply_at')
+                    ->orWhereColumn('last_agent_reply_at', '<', 'last_customer_message_at');
+            });
+        $now = now();
         $counts = [
-            'all' => (clone $baseQuery)->where('status', '!=', CrmConversation::STATUS_RESOLVED)->count(),
-            'mine' => (clone $baseQuery)->where('assigned_user_id', $user?->id)->where('status', '!=', CrmConversation::STATUS_RESOLVED)->count(),
-            'unassigned' => (clone $baseQuery)->whereNull('assigned_user_id')->where('status', '!=', CrmConversation::STATUS_RESOLVED)->count(),
-            'resolved' => (clone $baseQuery)->where('status', CrmConversation::STATUS_RESOLVED)->count(),
-            'unread_total' => (int) (clone $baseQuery)->where('status', '!=', CrmConversation::STATUS_RESOLVED)->sum('unread_count'),
+            'all' => $active()->count(),
+            'mine' => (clone $active())->where('assigned_user_id', $user?->id)->count(),
+            'unassigned' => (clone $active())->whereNull('assigned_user_id')->count(),
+            'resolved' => (clone $baseQuery)->where('workflow_status', CrmConversation::WORKFLOW_RESOLVED)->count(),
+            'unread_total' => (int) (clone $active())->sum('unread_count'),
+            'new' => (clone $baseQuery)->where('workflow_status', CrmConversation::WORKFLOW_NEW)->count(),
+            'waiting' => $waiting()->count(),
+            'due_soon' => (clone $needsReply())
+                ->where('last_customer_message_at', '>=', $now->copy()->subMinutes($criticalMinutes))
+                ->where('last_customer_message_at', '<=', $now->copy()->subMinutes($criticalMinutes - $warningMinutes))
+                ->count(),
         ];
 
         $query = CrmConversation::query()
@@ -325,19 +403,39 @@ class CrmInboxController extends Controller
 
         if ($tab === 'mine') {
             $query->where('assigned_user_id', $user?->id)
-                ->where('status', '!=', CrmConversation::STATUS_RESOLVED);
+                ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED);
         } elseif ($tab === 'unassigned') {
             $query->whereNull('assigned_user_id')
-                ->where('status', '!=', CrmConversation::STATUS_RESOLVED);
+                ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED);
         } elseif ($tab === 'resolved') {
-            $query->where('status', CrmConversation::STATUS_RESOLVED);
+            $query->where('workflow_status', CrmConversation::WORKFLOW_RESOLVED);
+        } elseif ($tab === 'new') {
+            $query->where('workflow_status', CrmConversation::WORKFLOW_NEW);
+        } elseif ($tab === 'waiting') {
+            $query->whereIn('workflow_status', [
+                CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+                CrmConversation::WORKFLOW_WAITING_INTERNAL,
+            ]);
+        } elseif ($tab === 'due_soon') {
+            $query->whereIn('workflow_status', [
+                    CrmConversation::WORKFLOW_NEW,
+                    CrmConversation::WORKFLOW_IN_PROGRESS,
+                ])
+                ->whereNotNull('last_customer_message_at')
+                ->where('last_customer_message_at', '>=', $now->copy()->subMinutes($criticalMinutes))
+                ->where('last_customer_message_at', '<=', $now->copy()->subMinutes($criticalMinutes - $warningMinutes))
+                ->where(function ($subQuery) {
+                    $subQuery->whereNull('last_agent_reply_at')
+                        ->orWhereColumn('last_agent_reply_at', '<', 'last_customer_message_at');
+                });
         } else {
-            $query->where('status', '!=', CrmConversation::STATUS_RESOLVED);
+            $query->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED);
         }
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
                 $q->where('last_message_preview', 'like', "%{$search}%")
+                    ->orWhereHas('messages', fn ($messageQuery) => $messageQuery->where('body', 'like', "%{$search}%"))
                     ->orWhereHas('contact', function ($cq) use ($search) {
                         $cq->where('name', 'like', "%{$search}%")
                             ->orWhere('phone', 'like', "%{$search}%")
@@ -359,15 +457,69 @@ class CrmInboxController extends Controller
         }
 
         $conversations = $query
+            ->when($tab === 'due_soon', fn ($listQuery) => $listQuery->orderBy('last_customer_message_at'))
             ->orderByDesc('last_message_at')
             ->orderByDesc('id')
             ->limit(100)
             ->get();
 
+        $agentLoads = CrmConversation::query()
+            ->where('empresa_id', $empresaId)
+            ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED)
+            ->whereNotNull('assigned_user_id')
+            ->selectRaw('assigned_user_id, COUNT(*) as total')
+            ->groupBy('assigned_user_id')
+            ->pluck('total', 'assigned_user_id');
+
         return response()->json([
             'conversations' => $conversations,
             'counts' => $counts,
+            'agent_loads' => $agentLoads,
             'server_time' => now()->toIso8601String(),
+        ]);
+    }
+
+    public function showConversation(Request $request, CrmConversation $conversation): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        return response()->json([
+            'conversation' => $conversation->fresh([
+                'contact',
+                'tags:id,name,color',
+                'assignedUser:id,name',
+                'sucursal:id,nombre',
+            ]),
+        ]);
+    }
+
+    public function updateAgentAvailability(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'availability' => ['required', 'in:available,unavailable'],
+        ]);
+
+        $user = $request->user();
+        $empresaId = $this->resolveEmpresaId($request);
+
+        DB::table('crm_agent_availability')->updateOrInsert(
+            ['user_id' => $user->id],
+            [
+                'empresa_id' => $empresaId,
+                'sucursal_id' => $user->sucursal_id,
+                'availability' => $validated['availability'],
+                'updated_at' => now(),
+            ]
+        );
+        event(new \App\Events\CrmInbox\CrmAgentAvailabilityUpdated(
+            (int) $user->id,
+            $empresaId,
+            $validated['availability'],
+        ));
+
+        return response()->json([
+            'ok' => true,
+            'availability' => $validated['availability'],
         ]);
     }
 
@@ -600,13 +752,20 @@ class CrmInboxController extends Controller
         ], 201);
     }
 
-    public function updateConversation(Request $request, CrmConversation $conversation): JsonResponse
+    public function updateConversation(
+        Request $request,
+        CrmConversation $conversation,
+        CrmConversationLifecycleService $lifecycle,
+    ): JsonResponse
     {
         $this->authorizeEmpresa($request, $conversation->empresa_id);
 
         $validated = $request->validate([
             'status' => ['nullable', 'in:open,pending,resolved'],
+            'workflow_status' => ['nullable', 'in:' . implode(',', CrmConversation::WORKFLOW_STATUSES)],
+            'resolution_reason' => ['nullable', 'string', 'max:1000'],
             'assigned_user_id' => ['nullable', 'integer'],
+            'assignment_reason' => ['nullable', 'string', 'max:1000'],
             'tag_ids' => ['nullable', 'array'],
             'tag_ids.*' => ['integer'],
             'mark_read' => ['nullable', 'boolean'],
@@ -615,19 +774,79 @@ class CrmInboxController extends Controller
 
         $actor = $request->user();
         $actorName = $actor?->name ?: 'Equipo';
-        $oldStatus = $conversation->status;
+        $oldWorkflowStatus = $conversation->workflow_status ?: CrmConversation::WORKFLOW_NEW;
         $oldAssignedId = $conversation->assigned_user_id;
         $oldBotPaused = (bool) $conversation->bot_paused;
         $oldTags = $conversation->tags()->get(['crm_tags.id', 'crm_tags.name']);
 
-        $updates = [];
-        if (array_key_exists('status', $validated)) {
-            $updates['status'] = $validated['status'];
-            if ($validated['status'] === CrmConversation::STATUS_RESOLVED) {
-                $updates['bot_paused'] = false;
-                $updates['bot_paused_until'] = null;
-                $updates['bot_state'] = null;
+        $targetWorkflowStatus = $validated['workflow_status'] ?? match ($validated['status'] ?? null) {
+            CrmConversation::STATUS_RESOLVED => CrmConversation::WORKFLOW_RESOLVED,
+            CrmConversation::STATUS_PENDING => CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+            CrmConversation::STATUS_OPEN => CrmConversation::WORKFLOW_IN_PROGRESS,
+            default => null,
+        };
+        if ($targetWorkflowStatus === CrmConversation::WORKFLOW_RESOLVED
+            && trim((string) ($validated['resolution_reason'] ?? '')) === '') {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'resolution_reason' => 'Indica el motivo de resolución antes de cerrar la conversación.',
+            ]);
+        }
+
+        $newAssignedId = array_key_exists('assigned_user_id', $validated)
+            ? $validated['assigned_user_id']
+            : $oldAssignedId;
+        $isReassignment = $oldAssignedId !== null
+            && $newAssignedId !== null
+            && (int) $oldAssignedId !== (int) $newAssignedId;
+        if ($isReassignment && trim((string) ($validated['assignment_reason'] ?? '')) === '') {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assignment_reason' => 'Indica el motivo de la reasignación.',
+            ]);
+        }
+        $targetAgent = null;
+        if ($newAssignedId !== null && array_key_exists('assigned_user_id', $validated)) {
+            $targetAgent = User::query()
+                ->where('empresa_id', $conversation->empresa_id)
+                ->find((int) $newAssignedId);
+            if (! $targetAgent) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'assigned_user_id' => 'El asesor no pertenece a esta empresa.',
+                ]);
             }
+            if ((int) $newAssignedId !== (int) $oldAssignedId) {
+                $presence = DB::table('crm_agent_availability')->where('user_id', $newAssignedId)->first();
+                $load = CrmConversation::query()
+                    ->where('empresa_id', $conversation->empresa_id)
+                    ->where('assigned_user_id', $newAssignedId)
+                    ->where('workflow_status', '!=', CrmConversation::WORKFLOW_RESOLVED)
+                    ->where('id', '!=', $conversation->id)
+                    ->count();
+                if (($presence?->availability ?? 'available') !== 'available') {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'assigned_user_id' => 'El asesor seleccionado está marcado como no disponible.',
+                    ]);
+                }
+                if ($load >= (int) ($presence?->max_open_conversations ?? 10)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'assigned_user_id' => 'El asesor seleccionado alcanzó su capacidad de chats abiertos.',
+                    ]);
+                }
+            }
+        }
+
+        if ($targetWorkflowStatus !== null && $targetWorkflowStatus !== $oldWorkflowStatus) {
+            $lifecycle->transition(
+                $conversation,
+                $targetWorkflowStatus,
+                $actor?->id,
+                $validated['resolution_reason'] ?? null,
+                ['source' => 'inbox']
+            );
+        }
+
+        $updates = [];
+        if ($targetWorkflowStatus !== null && $targetWorkflowStatus !== $oldWorkflowStatus) {
+            $conversation->refresh();
         }
         if (array_key_exists('assigned_user_id', $validated)) {
             $updates['assigned_user_id'] = $validated['assigned_user_id'];
@@ -646,31 +865,35 @@ class CrmInboxController extends Controller
             $conversation->update($updates);
         }
 
-        if (array_key_exists('status', $validated) && $validated['status'] !== $oldStatus) {
-            $statusLabel = match ($validated['status']) {
-                CrmConversation::STATUS_RESOLVED => 'Resuelto',
-                CrmConversation::STATUS_PENDING => 'Pendiente',
-                default => 'Abierto',
+        if ($targetWorkflowStatus !== null && $targetWorkflowStatus !== $oldWorkflowStatus) {
+            $statusLabel = match ($targetWorkflowStatus) {
+                CrmConversation::WORKFLOW_NEW => 'Nuevo',
+                CrmConversation::WORKFLOW_IN_PROGRESS => 'En atención',
+                CrmConversation::WORKFLOW_WAITING_CUSTOMER => 'Esperando al cliente',
+                CrmConversation::WORKFLOW_WAITING_INTERNAL => 'Esperando internamente',
+                default => 'Resuelto',
             };
-            $eventText = $validated['status'] === CrmConversation::STATUS_RESOLVED
-                ? "Conversación resuelta por {$actorName}"
-                : "Estado cambiado a {$statusLabel} por {$actorName}";
+            $eventText = $targetWorkflowStatus === CrmConversation::WORKFLOW_RESOLVED
+                ? "Conversación resuelta por {$actorName}: {$validated['resolution_reason']}"
+                : ($oldWorkflowStatus === CrmConversation::WORKFLOW_RESOLVED
+                    ? "Conversación reabierta como {$statusLabel} por {$actorName}"
+                    : "Estado cambiado a {$statusLabel} por {$actorName}");
             $this->crmInbox->recordSystemEvent($conversation, $eventText, $actor?->id, [
                 'event_type' => 'status_changed',
-                'from' => $oldStatus,
-                'to' => $validated['status'],
+                'from' => $oldWorkflowStatus,
+                'to' => $targetWorkflowStatus,
+                'resolution_reason' => $validated['resolution_reason'] ?? null,
             ]);
         }
 
         if (array_key_exists('assigned_user_id', $validated) && (int) ($validated['assigned_user_id'] ?? 0) !== (int) ($oldAssignedId ?? 0)) {
             if ($validated['assigned_user_id']) {
-                $agentName = User::query()
-                    ->where('empresa_id', $conversation->empresa_id)
-                    ->where('id', (int) $validated['assigned_user_id'])
-                    ->value('name') ?: ('Asesor #' . $validated['assigned_user_id']);
-                $this->crmInbox->recordSystemEvent($conversation, "Asignado a {$agentName} por {$actorName}", $actor?->id, [
+                $agentName = $targetAgent->name;
+                $reasonText = $isReassignment ? ' Motivo: ' . trim($validated['assignment_reason']) : '';
+                $this->crmInbox->recordSystemEvent($conversation, "Asignado a {$agentName} por {$actorName}.{$reasonText}", $actor?->id, [
                     'event_type' => 'assigned',
                     'assigned_user_id' => (int) $validated['assigned_user_id'],
+                    'assignment_reason' => $validated['assignment_reason'] ?? null,
                 ]);
             } else {
                 $this->crmInbox->recordSystemEvent($conversation, "Conversación liberada (Sin asignar) por {$actorName}", $actor?->id, [
@@ -723,7 +946,10 @@ class CrmInboxController extends Controller
         ]);
     }
 
-    public function bulkUpdateConversations(Request $request): JsonResponse
+    public function bulkUpdateConversations(
+        Request $request,
+        CrmConversationLifecycleService $lifecycle,
+    ): JsonResponse
     {
         $empresaId = $this->resolveEmpresaId($request);
 
@@ -733,6 +959,9 @@ class CrmInboxController extends Controller
             'action' => ['required', 'in:assign,status,add_tag,remove_tag'],
             'assigned_user_id' => ['nullable', 'integer'],
             'status' => ['nullable', 'in:open,pending,resolved'],
+            'workflow_status' => ['nullable', 'in:' . implode(',', CrmConversation::WORKFLOW_STATUSES)],
+            'resolution_reason' => ['nullable', 'string', 'max:1000'],
+            'assignment_reason' => ['nullable', 'string', 'max:1000'],
             'tag_id' => ['nullable', 'integer'],
         ]);
 
@@ -759,6 +988,35 @@ class CrmInboxController extends Controller
             }
         }
 
+        if ($action === 'status') {
+            $targetStatus = $validated['workflow_status'] ?? match ($validated['status'] ?? null) {
+                CrmConversation::STATUS_RESOLVED => CrmConversation::WORKFLOW_RESOLVED,
+                CrmConversation::STATUS_PENDING => CrmConversation::WORKFLOW_WAITING_CUSTOMER,
+                CrmConversation::STATUS_OPEN => CrmConversation::WORKFLOW_IN_PROGRESS,
+                default => null,
+            };
+            if ($targetStatus === CrmConversation::WORKFLOW_RESOLVED
+                && trim((string) ($validated['resolution_reason'] ?? '')) === '') {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'resolution_reason' => 'Indica el motivo de resolución.',
+                ]);
+            }
+        } else {
+            $targetStatus = null;
+        }
+
+        $requiresReassignmentReason = $action === 'assign'
+            && $targetAgent
+            && $conversations->contains(fn (CrmConversation $conversation) =>
+                $conversation->assigned_user_id !== null
+                && (int) $conversation->assigned_user_id !== (int) $targetAgent->id
+            );
+        if ($requiresReassignmentReason && trim((string) ($validated['assignment_reason'] ?? '')) === '') {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assignment_reason' => 'Indica el motivo de la reasignación.',
+            ]);
+        }
+
         $targetTag = null;
         if (in_array($action, ['add_tag', 'remove_tag'], true)) {
             $targetTag = CrmTag::query()
@@ -781,27 +1039,28 @@ class CrmInboxController extends Controller
                         : "Conversación liberada (Sin asignar) por {$actorName} (lote)";
                     $this->crmInbox->recordSystemEvent($conversation, $msg, $actor?->id, [
                         'event_type' => 'bulk_assign',
+                        'assigned_user_id' => $targetAgent?->id,
+                        'assignment_reason' => $validated['assignment_reason'] ?? null,
                     ]);
                     $updatedCount++;
                 }
-            } elseif ($action === 'status' && ! empty($validated['status'])) {
-                $newStatus = (string) $validated['status'];
-                if ($conversation->status !== $newStatus) {
-                    $upd = ['status' => $newStatus];
-                    if ($newStatus === CrmConversation::STATUS_RESOLVED) {
-                        $upd['bot_paused'] = false;
-                        $upd['bot_paused_until'] = null;
-                        $upd['bot_state'] = null;
-                    }
-                    $conversation->update($upd);
-                    $label = match ($newStatus) {
-                        CrmConversation::STATUS_RESOLVED => 'Conversación resuelta',
-                        CrmConversation::STATUS_PENDING => 'Marcada como Pendiente',
-                        default => 'Reabierta',
-                    };
+            } elseif ($action === 'status' && $targetStatus !== null) {
+                if ($conversation->workflow_status !== $targetStatus) {
+                    $previousStatus = $conversation->workflow_status;
+                    $lifecycle->transition(
+                        $conversation,
+                        $targetStatus,
+                        $actor?->id,
+                        $validated['resolution_reason'] ?? null,
+                        ['source' => 'bulk']
+                    );
+                    $label = $targetStatus === CrmConversation::WORKFLOW_RESOLVED
+                        ? "Conversación resuelta: {$validated['resolution_reason']}"
+                        : "Estado cambiado a {$targetStatus}";
                     $this->crmInbox->recordSystemEvent($conversation, "{$label} por {$actorName} (lote)", $actor?->id, [
                         'event_type' => 'bulk_status',
-                        'to' => $newStatus,
+                        'from' => $previousStatus,
+                        'to' => $targetStatus,
                     ]);
                     $updatedCount++;
                 }
@@ -956,6 +1215,46 @@ class CrmInboxController extends Controller
         return response()->json(['message' => 'Elige una conversación destino o escribe un número de teléfono.'], 422);
     }
 
+    public function retryFailedMessage(Request $request, CrmMessage $message): JsonResponse
+    {
+        $message->loadMissing('conversation');
+        $conversation = $message->conversation;
+        if (! $conversation) {
+            return response()->json(['message' => 'No se encontró la conversación asociada.'], 404);
+        }
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        if ($message->direction !== CrmMessage::DIRECTION_OUTBOUND || $message->status !== 'failed') {
+            return response()->json(['message' => 'Solo se pueden reintentar mensajes salientes fallidos.'], 422);
+        }
+
+        $metadata = $message->metadata ?? [];
+        $options = [
+            'retry_of_message_id' => $message->id,
+            'media_type' => $message->message_type,
+            'media_filename' => $message->media_filename,
+            'media_mime' => $message->media_mime,
+        ];
+        if ($message->media_path) {
+            $options['stored_media_path'] = $message->media_path;
+        } elseif (! empty($metadata['media_url_external'])) {
+            $options['media_url'] = $metadata['media_url_external'];
+        }
+
+        $retriedMessage = $this->crmInbox->sendMessage(
+            $conversation,
+            (string) ($message->body ?? ''),
+            $request->user()?->id,
+            $options,
+        );
+
+        return response()->json([
+            'ok' => $retriedMessage->status !== 'failed',
+            'message' => $retriedMessage,
+            'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
+        ], $retriedMessage->status === 'failed' ? 422 : 201);
+    }
+
     public function sendLocation(Request $request, CrmConversation $conversation): JsonResponse
     {
         $this->authorizeEmpresa($request, $conversation->empresa_id);
@@ -991,10 +1290,28 @@ class CrmInboxController extends Controller
     public function contactContext(Request $request, CrmContact $contact): JsonResponse
     {
         $this->authorizeEmpresa($request, $contact->empresa_id);
+        $fixSaleContext = $this->crmInbox->enrichContactContext($contact);
+        $fixSaleContext['conversation_history'] = CrmConversation::query()
+            ->where('empresa_id', $contact->empresa_id)
+            ->where('contact_id', $contact->id)
+            ->with(['sucursal:id,nombre', 'assignedUser:id,name'])
+            ->withCount('messages')
+            ->orderByDesc('last_message_at')
+            ->limit(20)
+            ->get([
+                'id',
+                'sucursal_id',
+                'assigned_user_id',
+                'status',
+                'workflow_status',
+                'last_message_at',
+                'last_message_preview',
+                'resolution_reason',
+            ]);
 
         return response()->json([
             'contact' => $contact,
-            'fixsale_context' => $this->crmInbox->enrichContactContext($contact),
+            'fixsale_context' => $fixSaleContext,
         ]);
     }
 

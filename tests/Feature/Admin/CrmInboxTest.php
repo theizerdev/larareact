@@ -79,6 +79,11 @@ class CrmInboxTest extends TestCase
             '--force' => true,
         ]);
 
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_04_000006_add_crm_workflow_and_agent_availability.php',
+            '--force' => true,
+        ]);
+
         $this->seedFixtures();
     }
 
@@ -421,8 +426,10 @@ class CrmInboxTest extends TestCase
             'assigned_user_id' => $this->adminUser->id,
             'status' => CrmConversation::STATUS_OPEN,
             'unread_count' => 1,
-            'last_customer_message_at' => now()->subMinutes(4),
-            'last_agent_reply_at' => now()->subMinutes(2),
+            'last_customer_message_at' => now()->subMinutes(30),
+            'last_agent_reply_at' => now()->subMinutes(25),
+            'first_customer_message_at' => now()->subMinutes(4),
+            'first_agent_response_at' => now()->subMinutes(2),
         ]);
 
         CrmMessage::create([
@@ -441,6 +448,9 @@ class CrmInboxTest extends TestCase
             'updated_at' => now()->subMinutes(2),
         ]);
 
+        $this->assertNotNull($conversation->fresh()->first_customer_message_at);
+        $this->assertNotNull($conversation->fresh()->first_agent_response_at);
+
         $this->actingAs($this->adminUser)
             ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
             ->getJson('/admin/crm-inbox/api/dashboard?period=7')
@@ -451,6 +461,7 @@ class CrmInboxTest extends TestCase
             ->assertJsonPath('metrics.whatsapp_outbound_last_24h', 1)
             ->assertJsonPath('metrics.whatsapp_lines_connected', 1)
             ->assertJsonPath('metrics.whatsapp_outbound_status.read', 1)
+            ->assertJsonPath('metrics.average_first_response_minutes', 2)
             ->assertJsonCount(7, 'trend')
             ->assertJsonPath('agentStats.0.name', $this->adminUser->name);
     }
@@ -1097,7 +1108,13 @@ class CrmInboxTest extends TestCase
 
         $conv = CrmConversation::where('empresa_id', $this->empresa->id)->first();
         $this->assertTrue($conv->bot_paused);
+        $this->assertSame(CrmConversation::WORKFLOW_WAITING_INTERNAL, $conv->workflow_status);
         $this->assertTrue($conv->tags->contains('name', 'Atención Humana'));
+        $this->assertDatabaseHas('crm_conversation_events', [
+            'conversation_id' => $conv->id,
+            'event_type' => 'bot_handoff',
+            'to_status' => CrmConversation::WORKFLOW_WAITING_INTERNAL,
+        ]);
         $this->assertDatabaseHas('crm_messages', [
             'conversation_id' => $conv->id,
             'direction' => 'internal_note',
@@ -2069,6 +2086,7 @@ class CrmInboxTest extends TestCase
             ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
             ->patchJson("/admin/crm-inbox/api/conversations/{$conv->id}", [
                 'status' => 'resolved',
+                'resolution_reason' => 'Consulta atendida',
                 'tag_ids' => [$tag->id],
             ])
             ->assertOk();
@@ -2076,7 +2094,7 @@ class CrmInboxTest extends TestCase
         $this->assertDatabaseHas('crm_messages', [
             'conversation_id' => $conv->id,
             'direction' => CrmMessage::DIRECTION_SYSTEM,
-            'body' => "Conversación resuelta por {$this->adminUser->name}",
+            'body' => "Conversación resuelta por {$this->adminUser->name}: Consulta atendida",
         ]);
         $this->assertDatabaseHas('crm_messages', [
             'conversation_id' => $conv->id,
@@ -2167,6 +2185,7 @@ class CrmInboxTest extends TestCase
                 'conversation_ids' => [$conv1->id, $conv2->id],
                 'action' => 'status',
                 'status' => 'resolved',
+                'resolution_reason' => 'Cierre por lote',
             ])
             ->assertOk()
             ->assertJsonPath('updated_count', 2);
@@ -2251,6 +2270,54 @@ class CrmInboxTest extends TestCase
         $this->assertCount(1, $freshReactions);
         $this->assertSame('❤️', $freshReactions[0]['emoji']);
         $this->assertSame('customer', $freshReactions[0]['by']);
+    }
+
+    public function test_failed_outbound_message_can_be_retried_without_replacing_the_original(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584140001234',
+            'name' => 'Retry Cliente',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => CrmConversation::STATUS_OPEN,
+            'workflow_status' => CrmConversation::WORKFLOW_IN_PROGRESS,
+        ]);
+        $failedMessage = CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'direction' => CrmMessage::DIRECTION_OUTBOUND,
+            'sender_user_id' => $this->adminUser->id,
+            'message_type' => 'text',
+            'body' => 'Mensaje que falló',
+            'status' => 'failed',
+            'metadata' => ['error' => 'Conexión temporalmente no disponible'],
+        ]);
+
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturn([
+            'success' => true,
+            'external_message_id' => 'RETRY_OK_1',
+            'whatsapp_message_id' => null,
+            'status' => 'sent',
+            'instance_name' => 'sucursal_demo_1',
+            'error' => null,
+        ]);
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/messages/{$failedMessage->id}/retry")
+            ->assertCreated()
+            ->assertJsonPath('message.status', 'sent')
+            ->assertJsonPath('message.metadata.retry_of_message_id', $failedMessage->id);
+
+        $this->assertSame('failed', $failedMessage->fresh()->status);
+        $this->assertSame(2, CrmMessage::where('conversation_id', $conversation->id)->count());
     }
 
     public function test_forward_message_and_send_branch_location(): void
