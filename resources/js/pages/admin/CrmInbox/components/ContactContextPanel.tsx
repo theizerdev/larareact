@@ -326,7 +326,7 @@ export default function ContactContextPanel({
             </div>
 
             {/* Contenido de la pestaña activa */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
                 {/* TAB 1: CONTEXTO FIXSALE */}
                 {activeTab === 'fixsale' && (
                     <div className="space-y-4">

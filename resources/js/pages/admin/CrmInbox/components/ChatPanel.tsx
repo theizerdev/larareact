@@ -495,7 +495,7 @@ export default function ChatPanel({
             </header>
 
             {/* Historial de mensajes */}
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/25 px-5 py-4 dark:bg-zinc-950/60">
+            <div className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/25 px-5 py-4 dark:bg-zinc-950/60">
                 {loadingMessages ? (
                     <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
                         <Loader2 className="size-4 animate-spin" />

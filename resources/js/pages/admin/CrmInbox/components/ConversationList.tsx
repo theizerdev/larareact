@@ -125,7 +125,7 @@ export default function ConversationList({
                         <Input
                             value={search}
                             onChange={(e) => onSearchChange(e.target.value)}
-                            placeholder="Buscar nombre, teléfono o texto..."
+                            placeholder="Buscar chat o teléfono..."
                             className="h-9 pr-8 pl-8.5 text-xs"
                         />
                         {search && (
@@ -257,8 +257,8 @@ export default function ConversationList({
                 )}
             </div>
 
-            {/* Pestañas en UNA SOLA FILA limpia */}
-            <div className="flex items-center gap-0.5 overflow-x-auto border-b px-2.5">
+            {/* Pestañas en UNA SOLA FILA sin desbordamiento ni scroll horizontal */}
+            <div className="flex w-full items-center justify-between border-b px-2">
                 {tabs.map((t) => {
                     const isActive = tab === t.key;
 
@@ -268,7 +268,7 @@ export default function ConversationList({
                             type="button"
                             onClick={() => onTabChange(t.key)}
                             className={cn(
-                                'relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-2.5 text-xs whitespace-nowrap transition-colors',
+                                'relative flex items-center justify-center gap-1 border-b-2 px-1.5 py-2.5 text-[11px] whitespace-nowrap transition-colors',
                                 isActive
                                     ? 'border-emerald-500 font-semibold text-foreground'
                                     : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -277,13 +277,13 @@ export default function ConversationList({
                             <span>{t.label}</span>
                             <span
                                 className={cn(
-                                    'rounded-full px-1.5 py-0 text-[10px] tabular-nums',
+                                    'rounded-full px-1 py-0 text-[10px] leading-4 tabular-nums',
                                     isActive
                                         ? 'bg-emerald-500/15 font-semibold text-emerald-700 dark:text-emerald-300'
                                         : 'bg-muted text-muted-foreground',
                                 )}
                             >
-                                {t.count}
+                                {t.count > 99 ? '99+' : t.count}
                             </span>
                         </button>
                     );
@@ -291,7 +291,7 @@ export default function ConversationList({
             </div>
 
             {/* Lista de conversaciones */}
-            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/50">
+            <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto divide-y divide-border/50">
                 {loading && conversations.length === 0 ? (
                     <div className="space-y-3 p-3.5">
                         {Array.from({ length: 6 }).map((_, idx) => (

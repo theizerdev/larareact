@@ -882,7 +882,7 @@ export default function CrmInboxIndex({
                     {/* Panel izquierdo: Conversaciones */}
                     <aside
                         className={cn(
-                            'min-h-0 w-full shrink-0 overflow-hidden border-r md:block md:w-[320px] xl:w-[340px]',
+                            'min-h-0 w-full shrink-0 overflow-hidden border-r md:block md:w-[332px] xl:w-[350px]',
                             selectedConversation ? 'hidden md:block' : 'block',
                         )}
                     >
