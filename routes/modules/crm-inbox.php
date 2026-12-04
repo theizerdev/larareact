@@ -4,6 +4,14 @@ use App\Http\Controllers\Admin\CrmInboxController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')->group(function () {
+    Route::middleware('can:crm_inbox.manage')->group(function () {
+        Route::get('/dashboard', [CrmInboxController::class, 'dashboard'])->name('dashboard');
+        Route::get('/api/dashboard', [CrmInboxController::class, 'dashboardMetrics'])->name('dashboard.metrics');
+        Route::get('/config', function () {
+            return redirect('/admin/crm-inbox?config=bot');
+        })->name('config');
+    });
+
     Route::middleware('can:crm_inbox.access')->group(function () {
         Route::get('/', [CrmInboxController::class, 'index'])->name('index');
         Route::get('/api/conversations', [CrmInboxController::class, 'conversations'])->name('conversations');

@@ -518,17 +518,32 @@ export default function AdminSaasLayout({
                                     hasPermission('integrations.edit') ||
                                     hasPermission('clientes.view') ||
                                     hasPermission('reparaciones.view') ||
-                                    hasPermission('ventas.view')) && (
-                                    <NavItem
-                                        item={{
-                                            title: 'CRM Inbox',
+                                    hasPermission('ventas.view')) && (() => {
+                                    const canManageCrm = isAdmin || hasPermission('whatsapp.manage') || hasPermission('integrations.edit');
+                                    const canOpenWhatsApp = isAdmin || hasPermission('whatsapp.access') || hasPermission('whatsapp.view') || hasPermission('whatsapp.manage');
+                                    const crmItems = [
+                                        {
+                                            title: 'Bandeja de Chats',
                                             href: '/admin/crm-inbox',
-                                            icon: MessageSquare,
-                                        }}
-                                        collapsed={collapsed}
-                                        badgeCount={Number((page.props as any)?.crm_inbox_unread_count ?? 0)}
-                                    />
-                                )}
+                                        },
+                                        ...(canManageCrm ? [
+                                            { title: 'Dashboard de Métricas', href: '/admin/crm-inbox/dashboard' },
+                                            { title: 'Configuración', href: '/admin/crm-inbox/config' },
+                                        ] : []),
+                                        ...(canOpenWhatsApp ? [
+                                            { title: 'Apertura / Líneas WhatsApp', href: '/admin/integrations/whatsapp' },
+                                        ] : []),
+                                    ];
+
+                                    return (
+                                        <CollapsibleNavItem
+                                            title="CRM Inbox"
+                                            icon={MessageSquare}
+                                            items={crmItems}
+                                            collapsed={collapsed}
+                                        />
+                                    );
+                                })()}
                                 {/* Punto de Venta Group */}
                                 {(() => {
                                     const posItems = [

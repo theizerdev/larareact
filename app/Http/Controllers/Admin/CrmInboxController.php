@@ -37,6 +37,183 @@ class CrmInboxController extends Controller
         private CrmInboxService $crmInbox,
     ) {}
 
+    public function dashboard(Request $request, CrmFollowupService $followupService): Response
+    {
+        $period = $request->integer('period', 7) === 30 ? 30 : 7;
+
+        return Inertia::render('admin/CrmInbox/Dashboard', [
+            'initialData' => $this->getDashboardData($this->resolveEmpresaId($request), $period, $followupService),
+            'initialPeriod' => $period,
+            'empresaId' => $this->resolveEmpresaId($request),
+        ]);
+    }
+
+    public function dashboardMetrics(Request $request, CrmFollowupService $followupService): JsonResponse
+    {
+        $validated = $request->validate([
+            'period' => ['nullable', 'integer', 'in:7,30'],
+        ]);
+
+        return response()->json($this->getDashboardData(
+            $this->resolveEmpresaId($request),
+            (int) ($validated['period'] ?? 7),
+            $followupService,
+        ));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getDashboardData(int $empresaId, int $period, CrmFollowupService $followupService): array
+    {
+        $conversationBase = CrmConversation::query()->where('empresa_id', $empresaId);
+        $conversationSummary = (clone $conversationBase)
+            ->selectRaw(
+                'COUNT(*) as total_conversations,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) as open_conversations,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) as pending_conversations,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) as resolved_conversations,
+                COALESCE(SUM(CASE WHEN channel = ? AND status != ? THEN unread_count ELSE 0 END), 0) as unread_conversations',
+                [
+                    CrmConversation::STATUS_OPEN,
+                    CrmConversation::STATUS_PENDING,
+                    CrmConversation::STATUS_RESOLVED,
+                    'whatsapp',
+                    CrmConversation::STATUS_RESOLVED,
+                ]
+            )
+            ->first();
+        $now = now();
+        $slaMinutes = max(2, (int) (CrmBotSetting::resolveFor($empresaId)?->sla_critical_minutes ?: 30));
+        $slaOverdue = (clone $conversationBase)
+            ->where('status', '!=', CrmConversation::STATUS_RESOLVED)
+            ->whereNotNull('last_customer_message_at')
+            ->where('last_customer_message_at', '<', $now->copy()->subMinutes($slaMinutes))
+            ->where(function ($query) {
+                $query->whereNull('last_agent_reply_at')
+                    ->orWhereColumn('last_agent_reply_at', '<', 'last_customer_message_at');
+            })
+            ->count();
+
+        $driver = \Illuminate\Support\Facades\DB::connection(
+            config('database.default') === 'sqlite' ? 'sqlite' : 'landlord'
+        )->getDriverName();
+        $responseTimeExpression = $driver === 'sqlite'
+            ? 'AVG((julianday(last_agent_reply_at) - julianday(last_customer_message_at)) * 1440)'
+            : 'AVG(TIMESTAMPDIFF(SECOND, last_customer_message_at, last_agent_reply_at) / 60)';
+        $averageFirstResponseMinutes = (clone $conversationBase)
+            ->whereNotNull('last_customer_message_at')
+            ->whereNotNull('last_agent_reply_at')
+            ->whereColumn('last_agent_reply_at', '>=', 'last_customer_message_at')
+            ->selectRaw("{$responseTimeExpression} as average_response_minutes")
+            ->value('average_response_minutes');
+
+        $agentRows = (clone $conversationBase)
+            ->whereNotNull('assigned_user_id')
+            ->selectRaw(
+                'assigned_user_id, COUNT(*) as assigned,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) as open,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) as resolved',
+                [CrmConversation::STATUS_OPEN, CrmConversation::STATUS_RESOLVED]
+            )
+            ->groupBy('assigned_user_id')
+            ->get();
+        $agentIds = $agentRows->pluck('assigned_user_id');
+        $agents = User::query()->whereIn('id', $agentIds)->pluck('name', 'id');
+        $agentStats = $agentRows->map(fn ($row) => [
+            'name' => $agents->get($row->assigned_user_id, 'Sin nombre'),
+            'assigned' => (int) $row->assigned,
+            'open' => (int) $row->open,
+            'resolved' => (int) $row->resolved,
+        ])->all();
+
+        $botResolved = (clone $conversationBase)
+            ->where('status', CrmConversation::STATUS_RESOLVED)
+            ->whereNotNull('bot_last_replied_at')
+            ->count();
+
+        $startDate = $now->copy()->subDays($period - 1)->startOfDay();
+        $trendRows = CrmMessage::query()
+            ->join('crm_conversations', 'crm_conversations.id', '=', 'crm_messages.conversation_id')
+            ->where('crm_conversations.empresa_id', $empresaId)
+            ->where('crm_conversations.channel', 'whatsapp')
+            ->where('crm_messages.created_at', '>=', $startDate)
+            ->selectRaw('DATE(crm_messages.created_at) as message_day, crm_messages.direction, COUNT(*) as total')
+            ->groupByRaw('DATE(crm_messages.created_at), crm_messages.direction')
+            ->get();
+
+        $trend = collect(range(0, $period - 1))
+            ->map(function (int $offset) use ($startDate, $trendRows) {
+                $day = $startDate->copy()->addDays($offset);
+                $rows = $trendRows->where('message_day', $day->toDateString());
+
+                return [
+                    'label' => $day->format('d M'),
+                    'inbound' => (int) $rows->where('direction', CrmMessage::DIRECTION_INBOUND)->sum('total'),
+                    'outbound' => (int) $rows->where('direction', CrmMessage::DIRECTION_OUTBOUND)->sum('total'),
+                ];
+            })
+            ->values()
+            ->all();
+
+        $messageScope = CrmMessage::query()
+            ->join('crm_conversations', 'crm_conversations.id', '=', 'crm_messages.conversation_id')
+            ->where('crm_conversations.empresa_id', $empresaId)
+            ->where('crm_conversations.channel', 'whatsapp');
+        $recentMessages = (clone $messageScope)->where('crm_messages.created_at', '>=', $now->copy()->subDay());
+        $messageStatus = (clone $recentMessages)
+            ->where('crm_messages.direction', CrmMessage::DIRECTION_OUTBOUND)
+            ->selectRaw('crm_messages.status, COUNT(*) as total')
+            ->groupBy('crm_messages.status')
+            ->pluck('total', 'status');
+        $todayMessages = (clone $messageScope)
+            ->where('crm_messages.created_at', '>=', $now->copy()->startOfDay())
+            ->where('crm_messages.created_at', '<', $now->copy()->addDay()->startOfDay());
+
+        $branches = Sucursal::withoutGlobalScopes()
+            ->where('empresa_id', $empresaId)
+            ->get(['id', 'nombre', 'whatsapp_status', 'whatsapp_phone', 'whatsapp_active']);
+        $lineStats = $branches->map(fn (Sucursal $branch) => [
+            'name' => $branch->nombre,
+            'phone' => $branch->whatsapp_phone,
+            'status' => $branch->whatsapp_status ?: 'disconnected',
+            'active' => (bool) $branch->whatsapp_active,
+        ])->values()->all();
+        $connectedLines = $branches->where('whatsapp_status', 'connected')->count();
+
+        return [
+            'metrics' => [
+                'total_conversations' => (int) $conversationSummary->total_conversations,
+                'open_conversations' => (int) $conversationSummary->open_conversations,
+                'pending_conversations' => (int) $conversationSummary->pending_conversations,
+                'resolved_conversations' => (int) $conversationSummary->resolved_conversations,
+                'unread_conversations' => (int) $conversationSummary->unread_conversations,
+                'average_first_response_minutes' => $averageFirstResponseMinutes !== null ? round((float) $averageFirstResponseMinutes, 1) : null,
+                'sla_overdue' => $slaOverdue,
+                'sla_minutes' => $slaMinutes,
+                'bot_resolved' => $botResolved,
+                'agent_resolved' => max(0, (int) $conversationSummary->resolved_conversations - $botResolved),
+                'whatsapp_messages_today' => (int) $todayMessages->count(),
+                'whatsapp_messages_last_24h' => (int) $recentMessages->count(),
+                'whatsapp_inbound_last_24h' => (int) (clone $recentMessages)->where('crm_messages.direction', CrmMessage::DIRECTION_INBOUND)->count(),
+                'whatsapp_outbound_last_24h' => (int) (clone $recentMessages)->where('crm_messages.direction', CrmMessage::DIRECTION_OUTBOUND)->count(),
+                'whatsapp_lines_total' => $branches->count(),
+                'whatsapp_lines_connected' => $connectedLines,
+                'whatsapp_outbound_status' => [
+                    'sent' => (int) $messageStatus->get('sent', 0),
+                    'delivered' => (int) $messageStatus->get('delivered', 0),
+                    'read' => (int) $messageStatus->get('read', 0),
+                    'failed' => (int) $messageStatus->get('failed', 0),
+                ],
+            ],
+            'trend' => $trend,
+            'agentStats' => $agentStats,
+            'lineStats' => $lineStats,
+            'csat' => $followupService->getCsatSummary($empresaId),
+            'generatedAt' => $now->toIso8601String(),
+        ];
+    }
+
     public function index(Request $request): Response
     {
         $user = $request->user();

@@ -175,6 +175,18 @@ export default function CrmInboxIndex({
     }, [selectedConversation?.id]);
 
     useEffect(() => {
+        if (!canManageIntegrations) return;
+
+        const params = new URLSearchParams(window.location.search);
+        const config = params.get('config');
+        if (config === 'integrations') {
+            setIntegrationsOpen(true);
+        } else if (config === 'bot' || config === 'followups' || config === 'team') {
+            setBotModalOpen(true);
+        }
+    }, [canManageIntegrations]);
+
+    useEffect(() => {
         alertsEnabledRef.current = alertsEnabled;
     }, [alertsEnabled]);
 
@@ -1392,48 +1404,6 @@ export default function CrmInboxIndex({
                             )}
                         </Button>
 
-                        <Button
-                            asChild
-                            size="sm"
-                            variant="outline"
-                            className="hidden h-8 gap-1.5 text-xs sm:inline-flex"
-                        >
-                            <Link href="/admin/integrations/whatsapp">
-                                <Smartphone className="size-3.5" />
-                                WhatsApp
-                            </Link>
-                        </Button>
-
-                        {canManageIntegrations && (
-                            <>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 gap-1.5 text-xs"
-                                    onClick={() => setBotModalOpen(true)}
-                                >
-                                    <Bot className="size-3.5" />
-                                    <span>Bot y Reglas</span>
-                                    <span
-                                        className={cn(
-                                            'size-2 rounded-full',
-                                            botEnabled ? 'bg-emerald-500' : 'bg-muted-foreground/40',
-                                        )}
-                                    />
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 gap-1.5 text-xs"
-                                    onClick={() => setIntegrationsOpen(true)}
-                                >
-                                    <KeyRound className="size-3.5" />
-                                    <span>API y Webhooks</span>
-                                </Button>
-                            </>
-                        )}
                     </div>
                 </div>
 

@@ -405,6 +405,56 @@ class CrmInboxTest extends TestCase
         ]);
     }
 
+    public function test_dashboard_metrics_endpoint_returns_tenant_whatsapp_activity(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584140009999',
+            'name' => 'Dashboard Cliente',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'assigned_user_id' => $this->adminUser->id,
+            'status' => CrmConversation::STATUS_OPEN,
+            'unread_count' => 1,
+            'last_customer_message_at' => now()->subMinutes(4),
+            'last_agent_reply_at' => now()->subMinutes(2),
+        ]);
+
+        CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'direction' => CrmMessage::DIRECTION_INBOUND,
+            'body' => 'Consulta de prueba',
+            'created_at' => now()->subMinutes(4),
+            'updated_at' => now()->subMinutes(4),
+        ]);
+        CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'direction' => CrmMessage::DIRECTION_OUTBOUND,
+            'body' => 'Respuesta de prueba',
+            'status' => 'read',
+            'created_at' => now()->subMinutes(2),
+            'updated_at' => now()->subMinutes(2),
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->getJson('/admin/crm-inbox/api/dashboard?period=7')
+            ->assertOk()
+            ->assertJsonPath('metrics.open_conversations', 1)
+            ->assertJsonPath('metrics.unread_conversations', 1)
+            ->assertJsonPath('metrics.whatsapp_inbound_last_24h', 1)
+            ->assertJsonPath('metrics.whatsapp_outbound_last_24h', 1)
+            ->assertJsonPath('metrics.whatsapp_lines_connected', 1)
+            ->assertJsonPath('metrics.whatsapp_outbound_status.read', 1)
+            ->assertJsonCount(7, 'trend')
+            ->assertJsonPath('agentStats.0.name', $this->adminUser->name);
+    }
+
     public function test_inbound_message_creates_contact_conversation_message_and_saves_media(): void
     {
         Storage::fake('public');
