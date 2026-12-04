@@ -10,6 +10,7 @@ import {
     Tag as TagIcon,
     X,
     AlertCircle,
+    Zap,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -39,6 +40,7 @@ import type {
     CrmMessage,
     CrmQuickReply,
     CrmTag,
+    FixSaleWhatsAppTemplate,
 } from '../types';
 
 interface ChatPanelProps {
@@ -47,6 +49,9 @@ interface ChatPanelProps {
     agents: CrmAgent[];
     tags: CrmTag[];
     quickReplies: CrmQuickReply[];
+    whatsappTemplates?: FixSaleWhatsAppTemplate[];
+    externalDraft?: string | null;
+    onExternalDraftConsumed?: () => void;
     loadingMessages: boolean;
     sending: boolean;
     onSendMessage: (payload: { body: string; isInternalNote: boolean; file: File | null }) => Promise<boolean>;
@@ -79,6 +84,9 @@ export default function ChatPanel({
     agents,
     tags,
     quickReplies,
+    whatsappTemplates = [],
+    externalDraft,
+    onExternalDraftConsumed,
     loadingMessages,
     sending,
     onSendMessage,
@@ -96,19 +104,45 @@ export default function ChatPanel({
         endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, [messages.length, conversation?.id]);
 
+    useEffect(() => {
+        if (externalDraft) {
+            setIsInternalNote(false);
+            setBody(externalDraft);
+            onExternalDraftConsumed?.();
+        }
+    }, [externalDraft, onExternalDraftConsumed]);
+
+    const combinedTemplates = useMemo(() => {
+        const quick = quickReplies.map((qr) => ({
+            key: `qr-${qr.id}`,
+            shortcut: qr.shortcut,
+            title: qr.title,
+            body: qr.body,
+            source: 'Respuesta rápida' as const,
+        }));
+        const tpl = whatsappTemplates.map((wt) => ({
+            key: `wt-${wt.id}`,
+            shortcut: `/${wt.nombre.toLowerCase().replace(/\s+/g, '_')}`,
+            title: wt.nombre,
+            body: wt.contenido,
+            source: 'Plantilla FixSale' as const,
+        }));
+        return [...quick, ...tpl];
+    }, [quickReplies, whatsappTemplates]);
+
     const quickReplyMatches = useMemo(() => {
         if (!body.startsWith('/') || isInternalNote) {
             return [];
         }
         const term = body.slice(1).toLowerCase();
-        return quickReplies
+        return combinedTemplates
             .filter(
-                (qr) =>
-                    qr.shortcut.toLowerCase().includes(term) ||
-                    qr.title.toLowerCase().includes(term),
+                (item) =>
+                    item.shortcut.toLowerCase().includes(term) ||
+                    item.title.toLowerCase().includes(term),
             )
-            .slice(0, 6);
-    }, [body, isInternalNote, quickReplies]);
+            .slice(0, 8);
+    }, [body, isInternalNote, combinedTemplates]);
 
     const handleSubmit = async (e?: React.FormEvent) => {
         if (e) e.preventDefault();
@@ -383,18 +417,23 @@ export default function ChatPanel({
                 {quickReplyMatches.length > 0 && (
                     <div className="absolute bottom-full left-3 right-3 mb-1 max-h-52 overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg z-20">
                         <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
-                            Respuestas rápidas
+                            Respuestas rápidas y plantillas FixSale
                         </p>
                         {quickReplyMatches.map((qr) => (
                             <button
-                                key={qr.id}
+                                key={qr.key}
                                 type="button"
                                 onClick={() => setBody(qr.body)}
                                 className="flex w-full items-start justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
                             >
-                                <div>
-                                    <span className="font-semibold text-primary">{qr.shortcut}</span>{' '}
-                                    <span className="font-medium">{qr.title}</span>
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="font-semibold text-primary">{qr.shortcut}</span>
+                                        <span className="font-medium truncate">{qr.title}</span>
+                                        <Badge variant="outline" className="text-[9px] px-1 py-0">
+                                            {qr.source}
+                                        </Badge>
+                                    </div>
                                     <p className="text-[11px] text-muted-foreground line-clamp-1">{qr.body}</p>
                                 </div>
                             </button>
@@ -461,16 +500,56 @@ export default function ChatPanel({
                         onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
                     />
                     {!isInternalNote && (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            className="shrink-0"
-                            onClick={() => fileInputRef.current?.click()}
-                            title="Adjuntar imagen, PDF o audio"
-                        >
-                            <Paperclip className="size-4" />
-                        </Button>
+                        <>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                className="shrink-0"
+                                onClick={() => fileInputRef.current?.click()}
+                                title="Adjuntar imagen, PDF o audio"
+                            >
+                                <Paperclip className="size-4" />
+                            </Button>
+                            {combinedTemplates.length > 0 && (
+                                <Popover>
+                                    <PopoverTrigger asChild>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="icon"
+                                            className="shrink-0"
+                                            title="Insertar respuesta rápida o plantilla de FixSale"
+                                        >
+                                            <Zap className="size-4 text-amber-500" />
+                                        </Button>
+                                    </PopoverTrigger>
+                                    <PopoverContent align="start" className="w-72 p-1.5 max-h-64 overflow-y-auto">
+                                        <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                                            Plantillas y respuestas rápidas
+                                        </p>
+                                        {combinedTemplates.map((tpl) => (
+                                            <button
+                                                key={tpl.key}
+                                                type="button"
+                                                onClick={() => setBody(tpl.body)}
+                                                className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent space-y-0.5"
+                                            >
+                                                <div className="flex items-center justify-between gap-1">
+                                                    <span className="font-medium truncate">{tpl.title}</span>
+                                                    <span className="text-[10px] text-muted-foreground shrink-0">
+                                                        {tpl.source === 'Plantilla FixSale' ? 'FixSale' : tpl.shortcut}
+                                                    </span>
+                                                </div>
+                                                <p className="text-[11px] text-muted-foreground line-clamp-1">
+                                                    {tpl.body}
+                                                </p>
+                                            </button>
+                                        ))}
+                                    </PopoverContent>
+                                </Popover>
+                            )}
+                        </>
                     )}
                     <Textarea
                         value={body}

@@ -1,7 +1,10 @@
-import { Head } from '@inertiajs/react';
-import { KeyRound, MessageSquare } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Head, Link } from '@inertiajs/react';
+import { KeyRound, MessageSquare, Radio, Smartphone, Wifi, WifiOff } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { Breadcrumbs } from '@/components/breadcrumbs';
+import { ModuleHeader } from '@/components/module-header';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -21,7 +24,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import AdminLayout from '@/layouts/admin-layout';
+import { getEcho, type RealtimeStatus } from '@/lib/echo';
 import ChatPanel from './components/ChatPanel';
 import ContactContextPanel from './components/ContactContextPanel';
 import ConversationList from './components/ConversationList';
@@ -37,6 +40,7 @@ import type {
     CrmSucursal,
     CrmTag,
     FixSaleContextData,
+    FixSaleWhatsAppTemplate,
 } from './types';
 
 interface CrmInboxIndexProps {
@@ -44,6 +48,9 @@ interface CrmInboxIndexProps {
     sucursales: CrmSucursal[];
     tags: CrmTag[];
     quickReplies: CrmQuickReply[];
+    whatsappTemplates?: FixSaleWhatsAppTemplate[];
+    empresaNombre?: string;
+    empresaId: number;
     canManageIntegrations: boolean;
     availableScopes: string[];
     availableEvents: string[];
@@ -56,6 +63,9 @@ export default function CrmInboxIndex({
     sucursales,
     tags: initialTags,
     quickReplies: initialQuickReplies,
+    whatsappTemplates = [],
+    empresaNombre = 'FixSale',
+    empresaId,
     canManageIntegrations,
     availableScopes,
     availableEvents,
@@ -77,6 +87,7 @@ export default function CrmInboxIndex({
     const [selectedConversation, setSelectedConversation] = useState<CrmConversation | null>(null);
     const [messages, setMessages] = useState<CrmMessage[]>([]);
     const [fixSaleContext, setFixSaleContext] = useState<FixSaleContextData | null>(null);
+    const [composerDraft, setComposerDraft] = useState<string | null>(null);
 
     const [tab, setTab] = useState<ConversationTab>('all');
     const [search, setSearch] = useState('');
@@ -100,8 +111,16 @@ export default function CrmInboxIndex({
     );
     const [newChatBody, setNewChatBody] = useState('');
     const [startingChat, setStartingChat] = useState(false);
+    const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
 
     const lastMessageIdRef = useRef<number>(0);
+    const selectedConversationIdRef = useRef<number | null>(null);
+    selectedConversationIdRef.current = selectedConversation?.id ?? null;
+
+    const connectedBranchesCount = useMemo(
+        () => sucursales.filter((s) => s.whatsapp_status === 'connected').length,
+        [sucursales],
+    );
 
     const fetchConversations = useCallback(
         async (silent = false) => {
@@ -149,8 +168,7 @@ export default function CrmInboxIndex({
                 if (incoming.length > 0) {
                     setMessages((prev) => {
                         const existingIds = new Set(prev.map((m) => m.id));
-                        const merged = [...prev, ...incoming.filter((m) => !existingIds.has(m.id))];
-                        return merged;
+                        return [...prev, ...incoming.filter((m) => !existingIds.has(m.id))];
                     });
                     lastMessageIdRef.current = incoming[incoming.length - 1].id;
                 }
@@ -187,8 +205,110 @@ export default function CrmInboxIndex({
         fetchConversations(false);
     }, [fetchConversations]);
 
-    // Polling inteligente cada 4 segundos únicamente cuando la pestaña está activa
+    const fetchConversationsRef = useRef(fetchConversations);
+    fetchConversationsRef.current = fetchConversations;
+
+    // Suscripción WebSocket en tiempo real (Laravel Reverb)
     useEffect(() => {
+        const echo = getEcho();
+        if (!echo || !empresaId) {
+            setRealtimeStatus('fallback');
+            return;
+        }
+
+        const pusherConn = (echo.connector as { pusher?: { connection?: { state?: string; bind?: (ev: string, cb: (s: { current?: string }) => void) => void; unbind?: (ev: string, cb: (s: { current?: string }) => void) => void } } })?.pusher?.connection;
+
+        const syncConnState = (state?: string) => {
+            if (state === 'connected') {
+                setRealtimeStatus('connected');
+            } else if (state === 'connecting' || state === 'initialized') {
+                setRealtimeStatus('connecting');
+            } else {
+                setRealtimeStatus('fallback');
+            }
+        };
+
+        syncConnState(pusherConn?.state);
+
+        const handleStateChange = (states: { current?: string }) => {
+            syncConnState(states?.current);
+        };
+        pusherConn?.bind?.('state_change', handleStateChange);
+
+        const channelName = `crm-inbox.empresa.${empresaId}`;
+        const channel = echo.private(channelName);
+
+        channel.subscribed(() => {
+            setRealtimeStatus('connected');
+        });
+
+        channel.error(() => {
+            setRealtimeStatus('fallback');
+        });
+
+        const appendMessageIfActive = (conv: CrmConversation | undefined, msg: CrmMessage | undefined) => {
+            if (!conv || !msg) return;
+            if (selectedConversationIdRef.current === conv.id) {
+                setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+                lastMessageIdRef.current = Math.max(lastMessageIdRef.current, msg.id);
+                setSelectedConversation(conv);
+            }
+        };
+
+        channel.listen('.message.received', (payload: { conversation?: CrmConversation; message?: CrmMessage }) => {
+            const conv = payload.conversation;
+            const msg = payload.message;
+            appendMessageIfActive(conv, msg);
+
+            if (conv && selectedConversationIdRef.current === conv.id && document.visibilityState === 'visible') {
+                fetch(`/admin/crm-inbox/api/conversations/${conv.id}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                        'X-CSRF-TOKEN': csrfToken,
+                    },
+                    body: JSON.stringify({ mark_read: true }),
+                }).catch(() => {});
+            }
+
+            fetchConversationsRef.current(true);
+        });
+
+        channel.listen('.message.sent', (payload: { conversation?: CrmConversation; message?: CrmMessage }) => {
+            appendMessageIfActive(payload.conversation, payload.message);
+            fetchConversationsRef.current(true);
+        });
+
+        channel.listen('.message.status', (payload: { conversation_id: number; message_id: number; status: CrmMessage['status'] }) => {
+            if (selectedConversationIdRef.current === payload.conversation_id) {
+                setMessages((prev) =>
+                    prev.map((m) => (m.id === payload.message_id ? { ...m, status: payload.status } : m)),
+                );
+            }
+        });
+
+        channel.listen('.conversation.updated', (payload: { conversation?: CrmConversation }) => {
+            const updated = payload.conversation;
+            if (!updated) return;
+            if (selectedConversationIdRef.current === updated.id) {
+                setSelectedConversation(updated);
+            }
+            fetchConversationsRef.current(true);
+        });
+
+        return () => {
+            pusherConn?.unbind?.('state_change', handleStateChange);
+            echo.leave(channelName);
+        };
+    }, [empresaId, csrfToken]);
+
+    // Respaldo por polling de 8 s únicamente cuando WebSocket no está conectado
+    useEffect(() => {
+        if (realtimeStatus === 'connected') {
+            return;
+        }
+
         const timer = window.setInterval(() => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
                 return;
@@ -197,10 +317,10 @@ export default function CrmInboxIndex({
             if (selectedConversation?.id) {
                 fetchMessages(selectedConversation.id, true);
             }
-        }, 4000);
+        }, 8000);
 
         return () => window.clearInterval(timer);
-    }, [fetchConversations, fetchMessages, selectedConversation?.id]);
+    }, [realtimeStatus, fetchConversations, fetchMessages, selectedConversation?.id]);
 
     const handleSelectConversation = (conv: CrmConversation) => {
         setSelectedConversation(conv);
@@ -312,6 +432,27 @@ export default function CrmInboxIndex({
         }
     };
 
+    const handlePromoteToClient = async () => {
+        if (!selectedConversation?.contact) return;
+        const res = await fetch(
+            `/admin/crm-inbox/api/contacts/${selectedConversation.contact.id}/promote-client`,
+            {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+            },
+        );
+        const json = await res.json();
+        if (res.ok) {
+            setFixSaleContext(json.fixsale_context ?? null);
+            toast.success('Contacto registrado como Cliente en FixSale');
+        } else {
+            toast.error(json.message || 'No se pudo registrar el cliente');
+        }
+    };
+
     const handleCreateTag = async (name: string, color: string) => {
         const res = await fetch('/admin/crm-inbox/api/tags', {
             method: 'POST',
@@ -402,41 +543,72 @@ export default function CrmInboxIndex({
     };
 
     return (
-        <AdminLayout breadcrumbs={[{ title: 'CRM Inbox', href: '/admin/crm-inbox' }]}>
+        <>
             <Head title="CRM Inbox Multiagente" />
 
-            <div className="flex flex-col h-[calc(100vh-5.5rem)] min-h-[580px]">
-                {/* Barra superior del módulo */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2.5">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                            <MessageSquare className="size-4" />
-                        </div>
-                        <div>
-                            <h1 className="text-base font-semibold leading-tight">
-                                CRMInbox Multiagente
-                            </h1>
-                            <p className="text-xs text-muted-foreground">
-                                Bandeja compartida de WhatsApp vinculada a clientes y reparaciones de FixSale
-                            </p>
-                        </div>
+            <div className="space-y-4 w-full">
+                <Breadcrumbs breadcrumbs={[{ title: 'CRM Inbox', href: '/admin/crm-inbox' }]} />
+
+                <ModuleHeader
+                    icon={<MessageSquare className="size-6 text-white" />}
+                    title="CRMInbox Multiagente"
+                    description={`Bandeja compartida de WhatsApp para ${empresaNombre} · Clientes, Taller de Reparaciones y POS en un solo lugar.`}
+                    colorClassName="bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-700 dark:from-emerald-700 dark:via-teal-700 dark:to-cyan-800 shadow-sm"
+                >
+                    <div className="flex flex-wrap items-center gap-2">
+                        {realtimeStatus === 'connected' ? (
+                            <Badge className="bg-emerald-500/25 hover:bg-emerald-500/30 text-white border-emerald-200/40 gap-1.5 px-2.5 py-1 text-xs">
+                                <Radio className="size-3.5 animate-pulse" />
+                                Tiempo real (WS)
+                            </Badge>
+                        ) : (
+                            <Badge className="bg-amber-500/80 hover:bg-amber-500 text-white border-white/25 gap-1.5 px-2.5 py-1 text-xs">
+                                <Radio className="size-3.5" />
+                                Respaldo Polling
+                            </Badge>
+                        )}
+
+                        {connectedBranchesCount > 0 ? (
+                            <Badge className="bg-white/15 hover:bg-white/20 text-white border-white/25 gap-1.5 px-2.5 py-1 text-xs">
+                                <Wifi className="size-3.5" />
+                                {connectedBranchesCount}/{sucursales.length || 1} líneas activas
+                            </Badge>
+                        ) : (
+                            <Link href="/admin/integrations/whatsapp">
+                                <Badge className="bg-amber-500/90 hover:bg-amber-500 text-white border-white/25 gap-1.5 px-2.5 py-1 text-xs cursor-pointer">
+                                    <WifiOff className="size-3.5" />
+                                    Conectar WhatsApp
+                                </Badge>
+                            </Link>
+                        )}
+
+                        <Link href="/admin/integrations/whatsapp">
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="bg-white/15 hover:bg-white/25 text-white border border-white/20 gap-1.5 h-8 text-xs"
+                            >
+                                <Smartphone className="size-3.5" />
+                                Centro WhatsApp
+                            </Button>
+                        </Link>
+
+                        {canManageIntegrations && (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="bg-white/15 hover:bg-white/25 text-white border border-white/20 gap-1.5 h-8 text-xs"
+                                onClick={() => setIntegrationsOpen(true)}
+                            >
+                                <KeyRound className="size-3.5" />
+                                API Keys & Webhooks
+                            </Button>
+                        )}
                     </div>
+                </ModuleHeader>
 
-                    {canManageIntegrations && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="gap-1.5 text-xs"
-                            onClick={() => setIntegrationsOpen(true)}
-                        >
-                            <KeyRound className="size-3.5" />
-                            API Keys & Webhooks
-                        </Button>
-                    )}
-                </div>
-
-                {/* Diseño de 3 columnas */}
-                <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12">
+                {/* Diseño profesional de 3 columnas */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 rounded-xl border bg-card shadow-sm overflow-hidden h-[calc(100vh-14.5rem)] min-h-[560px]">
                     <div className="lg:col-span-3 min-h-0 overflow-hidden">
                         <ConversationList
                             conversations={conversations}
@@ -465,6 +637,9 @@ export default function CrmInboxIndex({
                             agents={agents}
                             tags={tags}
                             quickReplies={quickReplies}
+                            whatsappTemplates={whatsappTemplates}
+                            externalDraft={composerDraft}
+                            onExternalDraftConsumed={() => setComposerDraft(null)}
                             loadingMessages={loadingMessages}
                             sending={sending}
                             onSendMessage={handleSendMessage}
@@ -480,6 +655,8 @@ export default function CrmInboxIndex({
                             tags={tags}
                             quickReplies={quickReplies}
                             onSaveContact={handleSaveContact}
+                            onPromoteToClient={handlePromoteToClient}
+                            onInsertDraft={(text) => setComposerDraft(text)}
                             onCreateTag={handleCreateTag}
                             onCreateQuickReply={handleCreateQuickReply}
                             onDeleteQuickReply={handleDeleteQuickReply}
@@ -566,6 +743,6 @@ export default function CrmInboxIndex({
                     csrfToken={csrfToken}
                 />
             )}
-        </AdminLayout>
+        </>
     );
 }

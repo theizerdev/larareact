@@ -14,6 +14,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');
+        Route::post('/api/contacts/{contact}/promote-client', [CrmInboxController::class, 'promoteContactToClient'])->name('contacts.promote-client');
 
         Route::post('/api/tags', [CrmInboxController::class, 'storeTag'])->name('tags.store');
         Route::delete('/api/tags/{tag}', [CrmInboxController::class, 'destroyTag'])->name('tags.destroy');

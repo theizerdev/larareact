@@ -102,11 +102,31 @@ export interface FixSaleOrdenReparacionContext {
     saldo_restante: number;
     fecha_recepcion: string | null;
     url: string;
+    tracking_url: string;
+}
+
+export interface FixSaleVentaContext {
+    id: number;
+    codigo_ticket: string;
+    total: number;
+    metodo_pago: string | null;
+    estado: string | null;
+    es_credito: boolean;
+    saldo_credito: number;
+    fecha: string | null;
 }
 
 export interface FixSaleContextData {
     cliente: FixSaleClienteContext | null;
     ordenes_reparacion: FixSaleOrdenReparacionContext[];
+    ventas_recientes: FixSaleVentaContext[];
+}
+
+export interface FixSaleWhatsAppTemplate {
+    id: number;
+    nombre: string;
+    categoria: string | null;
+    contenido: string;
 }
 
 export interface CrmApiKeyRecord {

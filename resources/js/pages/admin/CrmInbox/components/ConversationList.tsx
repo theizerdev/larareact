@@ -107,20 +107,23 @@ export default function ConversationList({
                     />
                 </div>
 
-                <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
                     {tabs.map((t) => (
                         <button
                             key={t.key}
                             type="button"
                             onClick={() => onTabChange(t.key)}
                             className={cn(
-                                'rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors truncate',
+                                'flex items-center justify-between gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
                                 tab === t.key
                                     ? 'bg-background text-foreground shadow-sm'
                                     : 'text-muted-foreground hover:text-foreground',
                             )}
                         >
-                            {t.label} ({t.count})
+                            <span>{t.label}</span>
+                            <span className="rounded-full bg-muted-foreground/15 px-1.5 py-0 text-[10px]">
+                                {t.count}
+                            </span>
                         </button>
                     ))}
                 </div>

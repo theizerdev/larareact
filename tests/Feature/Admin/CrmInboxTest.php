@@ -2,6 +2,10 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Events\CrmInbox\CrmConversationUpdated;
+use App\Events\CrmInbox\CrmMessageReceived;
+use App\Events\CrmInbox\CrmMessageSent;
+use App\Events\CrmInbox\CrmMessageStatusUpdated;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
 use App\Models\CrmInbox\CrmContact;
@@ -12,6 +16,7 @@ use App\Models\CrmInbox\CrmWebhookDelivery;
 use App\Models\Empresa;
 use App\Models\OrdenReparacion;
 use App\Models\Pais;
+use App\Models\Sale;
 use App\Models\Sucursal;
 use App\Models\User;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
@@ -19,6 +24,7 @@ use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -150,6 +156,51 @@ class CrmInboxTest extends TestCase
             $table->unsignedBigInteger('empresa_id')->nullable();
         });
 
+        Schema::create('permissions', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->timestamps();
+        });
+
+        Schema::create('model_has_permissions', function (Blueprint $table) {
+            $table->unsignedBigInteger('permission_id');
+            $table->string('model_type');
+            $table->unsignedBigInteger('model_id');
+            $table->unsignedBigInteger('empresa_id')->nullable();
+        });
+
+        Schema::create('role_has_permissions', function (Blueprint $table) {
+            $table->unsignedBigInteger('permission_id');
+            $table->unsignedBigInteger('role_id');
+        });
+
+        Schema::create('subscriptions', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id');
+            $table->unsignedBigInteger('plan_id')->nullable();
+            $table->string('nombre_plan')->nullable();
+            $table->integer('ciclo_meses')->default(1);
+            $table->integer('max_sucursales')->default(5);
+            $table->decimal('monto_total', 10, 2)->default(0);
+            $table->timestamp('fecha_inicio')->nullable();
+            $table->timestamp('fecha_vencimiento')->nullable();
+            $table->string('estado')->default('active');
+            $table->timestamps();
+        });
+
+        Schema::create('productos', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('nombre')->default('Prod');
+            $table->boolean('usa_inventario')->default(false);
+            $table->boolean('estado')->default(true);
+            $table->integer('stock')->default(0);
+            $table->integer('stock_minimo')->default(0);
+            $table->timestamps();
+        });
+
         Schema::create('whatsapp_messages', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('empresa_id')->nullable();
@@ -226,6 +277,21 @@ class CrmInboxTest extends TestCase
             $table->decimal('costo_estimado', 12, 2)->default(0);
             $table->decimal('saldo_restante', 12, 2)->default(0);
             $table->dateTime('fecha_recepcion')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('sales', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->unsignedBigInteger('cliente_id')->nullable();
+            $table->string('codigo_ticket');
+            $table->string('cliente_nombre')->nullable();
+            $table->string('metodo_pago')->nullable();
+            $table->decimal('total', 12, 2)->default(0);
+            $table->string('estado')->default('completada');
+            $table->boolean('es_credito')->default(false);
+            $table->decimal('saldo_credito', 12, 2)->default(0);
             $table->timestamps();
         });
     }
@@ -590,6 +656,19 @@ class CrmInboxTest extends TestCase
             'fecha_recepcion' => now(),
         ]);
 
+        Sale::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'cliente_id' => $cliente->id,
+            'codigo_ticket' => 'VTA-00015',
+            'cliente_nombre' => 'María Gómez',
+            'metodo_pago' => 'efectivo',
+            'total' => 45.00,
+            'estado' => 'completada',
+            'es_credito' => false,
+            'saldo_credito' => 0,
+        ]);
+
         $contact = CrmContact::create([
             'empresa_id' => $this->empresa->id,
             'sucursal_id' => $this->sucursal->id,
@@ -603,5 +682,101 @@ class CrmInboxTest extends TestCase
         $this->assertSame('María Gómez', $context['cliente']['nombre']);
         $this->assertCount(1, $context['ordenes_reparacion']);
         $this->assertSame('ORD-2026-0042', $context['ordenes_reparacion'][0]['numero_orden']);
+        $this->assertStringContainsString('/reparacion/' . $this->empresa->id . '/consultar/ORD-2026-0042', $context['ordenes_reparacion'][0]['tracking_url']);
+        $this->assertCount(1, $context['ventas_recientes']);
+        $this->assertSame('VTA-00015', $context['ventas_recientes'][0]['codigo_ticket']);
+    }
+
+    public function test_promote_crm_contact_to_fixsale_client(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584241234567',
+            'name' => 'Pedro Nuevo',
+            'email' => 'pedro@nuevo.test',
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/contacts/{$contact->id}/promote-client")
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('cliente.nombre', 'Pedro Nuevo')
+            ->assertJsonPath('fixsale_context.cliente.nombre', 'Pedro Nuevo');
+
+        $this->assertDatabaseHas('clientes', [
+            'empresa_id' => $this->empresa->id,
+            'telefono' => '584241234567',
+            'nombre' => 'Pedro Nuevo',
+        ]);
+    }
+
+    public function test_crm_inbox_events_broadcast_on_private_empresa_channel_with_expected_payloads(): void
+    {
+        Event::fake([
+            CrmMessageReceived::class,
+            CrmMessageSent::class,
+            CrmMessageStatusUpdated::class,
+            CrmConversationUpdated::class,
+        ]);
+
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturn([
+            'success' => true,
+            'external_message_id' => 'EXT_WS_1',
+            'whatsapp_message_id' => null,
+            'status' => 'sent',
+            'instance_name' => 'sucursal_demo_1',
+            'error' => null,
+        ]);
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $service = app(CrmInboxService::class);
+
+        $inbound = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584127770011',
+            'push_name' => 'Cliente WS',
+            'message_id' => 'IN_WS_1',
+            'text' => 'Hola en vivo',
+        ], $this->sucursal);
+
+        $this->assertNotNull($inbound);
+        $conversation = $inbound->conversation;
+        $expectedChannel = 'private-crm-inbox.empresa.' . $this->empresa->id;
+
+        Event::assertDispatched(CrmMessageReceived::class, function (CrmMessageReceived $ev) use ($expectedChannel) {
+            return $ev->broadcastAs() === 'message.received'
+                && $ev->broadcastOn()[0]->name === $expectedChannel
+                && ($ev->broadcastWith()['message']['body'] ?? null) === 'Hola en vivo';
+        });
+
+        $service->sendMessage($conversation, 'Respuesta inmediata', $this->adminUser->id);
+
+        Event::assertDispatched(CrmMessageSent::class, function (CrmMessageSent $ev) use ($expectedChannel) {
+            return $ev->broadcastAs() === 'message.sent'
+                && $ev->broadcastOn()[0]->name === $expectedChannel
+                && ($ev->broadcastWith()['message']['external_message_id'] ?? null) === 'EXT_WS_1';
+        });
+
+        $service->handleReceiptUpdate([
+            'message_id' => 'EXT_WS_1',
+            'status' => 'read',
+        ]);
+
+        Event::assertDispatched(CrmMessageStatusUpdated::class, function (CrmMessageStatusUpdated $ev) use ($expectedChannel) {
+            return $ev->broadcastAs() === 'message.status'
+                && $ev->broadcastOn()[0]->name === $expectedChannel
+                && ($ev->broadcastWith()['status'] ?? null) === 'read';
+        });
+
+        $service->notifyConversationUpdated($conversation);
+
+        Event::assertDispatched(CrmConversationUpdated::class, function (CrmConversationUpdated $ev) use ($expectedChannel, $conversation) {
+            return $ev->broadcastAs() === 'conversation.updated'
+                && $ev->broadcastOn()[0]->name === $expectedChannel
+                && ($ev->broadcastWith()['conversation']['id'] ?? null) === $conversation->id;
+        });
     }
 }

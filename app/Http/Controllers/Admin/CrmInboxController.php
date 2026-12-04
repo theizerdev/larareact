@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
@@ -10,12 +11,15 @@ use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmQuickReply;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
+use App\Models\Empresa;
 use App\Models\Sucursal;
 use App\Models\User;
+use App\Models\WhatsAppTemplate;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -56,11 +60,30 @@ class CrmInboxController extends Controller
             ->where('status', '!=', CrmConversation::STATUS_RESOLVED)
             ->sum('unread_count');
 
+        $whatsappTemplates = [];
+        try {
+            if (Schema::hasTable('whatsapp_templates')) {
+                $whatsappTemplates = WhatsAppTemplate::withoutGlobalScopes()
+                    ->where('empresa_id', $empresaId)
+                    ->where('activo', true)
+                    ->orderBy('nombre')
+                    ->get(['id', 'nombre', 'categoria', 'contenido']);
+            }
+        } catch (\Throwable) {
+            $whatsappTemplates = [];
+        }
+
+        $empresa = Empresa::find($empresaId);
+        $empresaNombre = $empresa?->nombre_comercial ?: ($empresa?->razon_social ?: config('app.name', 'FixSale'));
+
         return Inertia::render('admin/CrmInbox/Index', [
             'agents' => $agents,
             'sucursales' => $sucursales,
             'tags' => $tags,
             'quickReplies' => $quickReplies,
+            'whatsappTemplates' => $whatsappTemplates,
+            'empresaNombre' => $empresaNombre,
+            'empresaId' => $empresaId,
             'canManageIntegrations' => Gate::allows('crm_inbox.manage'),
             'availableScopes' => CrmApiKey::AVAILABLE_SCOPES,
             'availableEvents' => CrmWebhook::AVAILABLE_EVENTS,
@@ -304,6 +327,42 @@ class CrmInboxController extends Controller
         return response()->json([
             'ok' => true,
             'contact' => $contact->fresh(),
+        ]);
+    }
+
+    public function promoteContactToClient(Request $request, CrmContact $contact): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $contact->empresa_id);
+
+        $digits = preg_replace('/\D/', '', (string) $contact->phone) ?: '';
+        $lastDigits = strlen($digits) > 10 ? substr($digits, -10) : $digits;
+
+        $cliente = null;
+        if (strlen($digits) >= 7) {
+            $cliente = Cliente::withoutGlobalScopes()
+                ->where('empresa_id', $contact->empresa_id)
+                ->where(function ($q) use ($digits, $lastDigits) {
+                    $q->where('telefono', 'like', "%{$lastDigits}%")
+                        ->orWhere('telefono', 'like', "%{$digits}%");
+                })
+                ->first();
+        }
+
+        if (! $cliente) {
+            $cliente = Cliente::create([
+                'empresa_id' => $contact->empresa_id,
+                'sucursal_id' => $contact->sucursal_id ?? $request->user()?->sucursal_id,
+                'nombre' => $contact->name ?: $contact->phone,
+                'telefono' => $contact->phone,
+                'email' => $contact->email,
+                'estado' => true,
+            ]);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'cliente' => $cliente,
+            'fixsale_context' => $this->crmInbox->enrichContactContext($contact),
         ]);
     }
 

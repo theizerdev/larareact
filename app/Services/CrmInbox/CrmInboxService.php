@@ -5,6 +5,7 @@ namespace App\Services\CrmInbox;
 use App\Events\CrmInbox\CrmConversationUpdated;
 use App\Events\CrmInbox\CrmMessageReceived;
 use App\Events\CrmInbox\CrmMessageSent;
+use App\Events\CrmInbox\CrmMessageStatusUpdated;
 use App\Jobs\DispatchCrmWebhookJob;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmContact;
@@ -14,12 +15,14 @@ use App\Models\CrmInbox\CrmWebhook;
 use App\Models\CrmInbox\CrmWebhookDelivery;
 use App\Models\Empresa;
 use App\Models\OrdenReparacion;
+use App\Models\Sale;
 use App\Models\Sucursal;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use App\Services\WhatsAppService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -152,7 +155,7 @@ class CrmInboxService
         $conversation->update($convUpdates);
         $conversation->refresh();
 
-        event(new CrmMessageReceived($message, $conversation));
+        $this->safeDispatchEvent(new CrmMessageReceived($message, $conversation));
 
         $this->dispatchWebhooks($empresaId, $sucursalId, 'message.received', [
             'conversation_id' => $conversation->id,
@@ -205,6 +208,14 @@ class CrmInboxService
 
         $conversation = $message->conversation;
         if ($conversation) {
+            $this->safeDispatchEvent(new CrmMessageStatusUpdated(
+                $conversation->empresa_id,
+                $conversation->id,
+                $message->id,
+                $message->external_message_id,
+                $message->status
+            ));
+
             $this->dispatchWebhooks($conversation->empresa_id, $conversation->sucursal_id, 'message.status', [
                 'conversation_id' => $conversation->id,
                 'message_id' => $message->id,
@@ -260,6 +271,14 @@ class CrmInboxService
 
             $conversation = $message->conversation;
             if ($conversation) {
+                $this->safeDispatchEvent(new CrmMessageStatusUpdated(
+                    $conversation->empresa_id,
+                    $conversation->id,
+                    $message->id,
+                    $message->external_message_id,
+                    $incomingStatus
+                ));
+
                 $this->dispatchWebhooks($conversation->empresa_id, $conversation->sucursal_id, 'message.status', [
                     'conversation_id' => $conversation->id,
                     'message_id' => $message->id,
@@ -300,6 +319,9 @@ class CrmInboxService
             if ($senderUserId) {
                 $conversation->update(['unread_count' => 0]);
             }
+
+            $conversation->refresh();
+            $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
 
             return $message->load('sender:id,name');
         }
@@ -386,7 +408,7 @@ class CrmInboxService
         $contact->update(['last_interaction_at' => now()]);
         $conversation->refresh();
 
-        event(new CrmMessageSent($message, $conversation));
+        $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
 
         $this->dispatchWebhooks($conversation->empresa_id, $conversation->sucursal_id, 'message.sent', [
             'conversation_id' => $conversation->id,
@@ -481,15 +503,19 @@ class CrmInboxService
     }
 
     /**
-     * Enriquece el contacto con datos de Cliente y Órdenes de Reparación de FixSale.
+     * Enriquece el contacto con datos de Cliente, Órdenes de Reparación y Ventas POS de FixSale.
      *
-     * @return array{cliente: ?array<string, mixed>, ordenes_reparacion: array<int, array<string, mixed>>}
+     * @return array{
+     *   cliente: ?array<string, mixed>,
+     *   ordenes_reparacion: array<int, array<string, mixed>>,
+     *   ventas_recientes: array<int, array<string, mixed>>
+     * }
      */
     public function enrichContactContext(CrmContact $contact): array
     {
         $digits = preg_replace('/\D/', '', (string) $contact->phone) ?: '';
         if (strlen($digits) < 7) {
-            return ['cliente' => null, 'ordenes_reparacion' => []];
+            return ['cliente' => null, 'ordenes_reparacion' => [], 'ventas_recientes' => []];
         }
 
         $lastDigits = strlen($digits) > 10 ? substr($digits, -10) : $digits;
@@ -532,8 +558,37 @@ class CrmInboxService
                 'saldo_restante' => (float) ($orden->saldo_restante ?? 0),
                 'fecha_recepcion' => $orden->fecha_recepcion?->format('Y-m-d'),
                 'url' => "/admin/reparaciones/{$orden->id}",
+                'tracking_url' => url("/reparacion/{$orden->empresa_id}/consultar/" . urlencode((string) $orden->numero_orden)),
             ];
         })->values()->all();
+
+        $ventasRecientes = [];
+        if ($cliente) {
+            try {
+                if (Schema::hasTable('sales')) {
+                    $ventasRecientes = Sale::withoutGlobalScopes()
+                        ->where('empresa_id', $contact->empresa_id)
+                        ->where('cliente_id', $cliente->id)
+                        ->orderByDesc('id')
+                        ->limit(5)
+                        ->get()
+                        ->map(fn (Sale $sale) => [
+                            'id' => $sale->id,
+                            'codigo_ticket' => $sale->codigo_ticket,
+                            'total' => (float) ($sale->total ?? 0),
+                            'metodo_pago' => $sale->metodo_pago,
+                            'estado' => $sale->estado,
+                            'es_credito' => (bool) ($sale->es_credito ?? false),
+                            'saldo_credito' => (float) ($sale->saldo_credito ?? 0),
+                            'fecha' => $sale->created_at?->format('Y-m-d'),
+                        ])
+                        ->values()
+                        ->all();
+                }
+            } catch (\Throwable) {
+                $ventasRecientes = [];
+            }
+        }
 
         return [
             'cliente' => $cliente ? [
@@ -546,6 +601,7 @@ class CrmInboxService
                 'saldo_pendiente' => (float) ($cliente->saldo_pendiente ?? 0),
             ] : null,
             'ordenes_reparacion' => $ordenes,
+            'ventas_recientes' => $ventasRecientes,
         ];
     }
 
@@ -556,7 +612,7 @@ class CrmInboxService
     {
         $conversation->loadMissing(['contact', 'tags', 'assignedUser:id,name']);
 
-        event(new CrmConversationUpdated($conversation));
+        $this->safeDispatchEvent(new CrmConversationUpdated($conversation));
 
         $this->dispatchWebhooks($conversation->empresa_id, $conversation->sucursal_id, 'conversation.updated', [
             'conversation_id' => $conversation->id,
@@ -725,5 +781,14 @@ class CrmInboxService
             'document' => '[Archivo] ' . ($filename ?: 'Documento'),
             default => '[Mensaje]',
         };
+    }
+
+    private function safeDispatchEvent(object $event): void
+    {
+        try {
+            event($event);
+        } catch (\Throwable $e) {
+            Log::warning('CRMInbox broadcast skipped: ' . $e->getMessage());
+        }
     }
 }
