@@ -1,26 +1,30 @@
 import {
+    AlertCircle,
+    ArrowLeft,
     Bot,
     Check,
     CheckCheck,
     Clock,
     Download,
     FileText,
+    Loader2,
+    MessageSquare,
+    MessageSquarePlus,
+    PanelRightClose,
+    PanelRightOpen,
     Paperclip,
     PauseCircle,
     Send,
     StickyNote,
     Tag as TagIcon,
+    Wrench,
     X,
-    AlertCircle,
     Zap,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-    Dialog,
-    DialogContent,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import {
     Popover,
     PopoverContent,
@@ -33,7 +37,6 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import type {
     ConversationStatus,
@@ -44,6 +47,14 @@ import type {
     CrmTag,
     FixSaleWhatsAppTemplate,
 } from '../types';
+import {
+    formatDateSeparator,
+    formatPhoneDisplay,
+    getAvatarClasses,
+    getDateKey,
+    getInitials,
+    renderWhatsAppFormattedText,
+} from '../utils';
 
 interface ChatPanelProps {
     conversation: CrmConversation | null;
@@ -56,7 +67,15 @@ interface ChatPanelProps {
     onExternalDraftConsumed?: () => void;
     loadingMessages: boolean;
     sending: boolean;
-    onSendMessage: (payload: { body: string; isInternalNote: boolean; file: File | null }) => Promise<boolean>;
+    showContextPanel?: boolean;
+    onToggleContextPanel?: () => void;
+    onBack?: () => void;
+    onOpenNewChat?: () => void;
+    onSendMessage: (payload: {
+        body: string;
+        isInternalNote: boolean;
+        file: File | null;
+    }) => Promise<boolean>;
     onUpdateConversation: (payload: {
         status?: ConversationStatus;
         assigned_user_id?: number | null;
@@ -65,20 +84,42 @@ interface ChatPanelProps {
     }) => Promise<void>;
 }
 
+const STATUS_DOT: Record<ConversationStatus, string> = {
+    open: 'bg-emerald-500',
+    pending: 'bg-amber-500',
+    resolved: 'bg-slate-400',
+};
+
 function MessageStatusTicks({ status }: { status: CrmMessage['status'] }) {
     if (status === 'queued') {
-        return <Clock className="size-3.5 text-primary-foreground/70" />;
+        return <Clock className="size-3.5 text-emerald-100/75" />;
     }
+
     if (status === 'failed') {
-        return <AlertCircle className="size-3.5 text-destructive" />;
+        return <AlertCircle className="size-3.5 text-rose-300" />;
     }
+
     if (status === 'delivered') {
-        return <CheckCheck className="size-3.5 text-primary-foreground/80" />;
+        return <CheckCheck className="size-3.5 text-emerald-100/85" />;
     }
+
     if (status === 'read') {
         return <CheckCheck className="size-3.5 text-sky-300" />;
     }
-    return <Check className="size-3.5 text-primary-foreground/80" />;
+
+    return <Check className="size-3.5 text-emerald-100/85" />;
+}
+
+function formatFileSize(bytes: number): string {
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+
+    if (bytes < 1024 * 1024) {
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function ChatPanel({
@@ -92,6 +133,10 @@ export default function ChatPanel({
     onExternalDraftConsumed,
     loadingMessages,
     sending,
+    showContextPanel = true,
+    onToggleContextPanel,
+    onBack,
+    onOpenNewChat,
     onSendMessage,
     onUpdateConversation,
 }: ChatPanelProps) {
@@ -99,9 +144,28 @@ export default function ChatPanel({
     const [isInternalNote, setIsInternalNote] = useState(false);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+    const [appliedExternalDraft, setAppliedExternalDraft] = useState<string | null>(null);
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
+
+    if (externalDraft && externalDraft !== appliedExternalDraft) {
+        setAppliedExternalDraft(externalDraft);
+        setIsInternalNote(false);
+        setBody(externalDraft);
+    } else if (!externalDraft && appliedExternalDraft !== null) {
+        setAppliedExternalDraft(null);
+    }
+
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            setNowMs(Date.now());
+        }, 30000);
+
+        return () => window.clearInterval(timer);
+    }, []);
 
     useEffect(() => {
         endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -109,9 +173,10 @@ export default function ChatPanel({
 
     useEffect(() => {
         if (externalDraft) {
-            setIsInternalNote(false);
-            setBody(externalDraft);
             onExternalDraftConsumed?.();
+            requestAnimationFrame(() => {
+                textareaRef.current?.focus();
+            });
         }
     }, [externalDraft, onExternalDraftConsumed]);
 
@@ -130,6 +195,7 @@ export default function ChatPanel({
             body: wt.contenido,
             source: 'Plantilla FixSale' as const,
         }));
+
         return [...quick, ...tpl];
     }, [quickReplies, whatsappTemplates]);
 
@@ -137,7 +203,9 @@ export default function ChatPanel({
         if (!body.startsWith('/') || isInternalNote) {
             return [];
         }
+
         const term = body.slice(1).toLowerCase();
+
         return combinedTemplates
             .filter(
                 (item) =>
@@ -148,9 +216,17 @@ export default function ChatPanel({
     }, [body, isInternalNote, combinedTemplates]);
 
     const handleSubmit = async (e?: React.FormEvent) => {
-        if (e) e.preventDefault();
-        if (!conversation || sending) return;
-        if (!body.trim() && !selectedFile) return;
+        if (e) {
+            e.preventDefault();
+        }
+
+        if (!conversation || sending) {
+            return;
+        }
+
+        if (!body.trim() && !selectedFile) {
+            return;
+        }
 
         const ok = await onSendMessage({
             body: body.trim(),
@@ -161,6 +237,7 @@ export default function ChatPanel({
         if (ok) {
             setBody('');
             setSelectedFile(null);
+
             if (fileInputRef.current) {
                 fileInputRef.current.value = '';
             }
@@ -176,10 +253,29 @@ export default function ChatPanel({
 
     if (!conversation) {
         return (
-            <div className="flex h-full flex-col items-center justify-center bg-muted/20 p-8 text-center">
-                <p className="text-sm font-medium text-muted-foreground">
-                    Selecciona una conversación o inicia un chat nuevo para comenzar.
-                </p>
+            <div className="flex h-full flex-col items-center justify-center gap-4 bg-muted/20 p-8 text-center">
+                <div className="flex size-14 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 ring-1 ring-emerald-500/20 dark:text-emerald-400">
+                    <MessageSquare className="size-7" />
+                </div>
+                <div className="max-w-sm space-y-1.5">
+                    <h3 className="text-base font-semibold text-foreground">
+                        Selecciona una conversación
+                    </h3>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                        Elige un chat de la bandeja izquierda para responder por WhatsApp, dejar notas internas o consultar órdenes de FixSale.
+                    </p>
+                </div>
+                {onOpenNewChat && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        className="mt-1 gap-1.5"
+                        onClick={onOpenNewChat}
+                    >
+                        <MessageSquarePlus className="size-4" />
+                        Iniciar nuevo chat
+                    </Button>
+                )}
             </div>
         );
     }
@@ -188,74 +284,107 @@ export default function ChatPanel({
     const isBotPaused = Boolean(
         conversation.bot_paused ||
             (conversation.bot_paused_until &&
-                new Date(conversation.bot_paused_until).getTime() > Date.now()),
+                new Date(conversation.bot_paused_until).getTime() > nowMs),
+    );
+    const contactDisplayName =
+        conversation.contact?.name || formatPhoneDisplay(conversation.contact?.phone);
+    const avatarSeed = String(
+        conversation.contact?.phone || conversation.contact?.name || conversation.id,
     );
 
     const toggleTag = (tagId: number) => {
         const nextIds = activeTagIds.includes(tagId)
             ? activeTagIds.filter((id) => id !== tagId)
             : [...activeTagIds, tagId];
+
         onUpdateConversation({ tag_ids: nextIds });
     };
 
     return (
-        <div className="flex h-full flex-col bg-background min-w-0">
-            {/* Cabecera del chat */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2.5">
-                <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold truncate">
-                            {conversation.contact?.name || conversation.contact?.phone}
-                        </h3>
-                        <Badge variant="outline" className="text-[11px]">
-                            {conversation.contact?.phone}
-                        </Badge>
-                        {conversation.sucursal?.nombre && (
-                            <Badge variant="secondary" className="text-[11px]">
-                                {conversation.sucursal.nombre}
-                            </Badge>
+        <div className="flex h-full min-w-0 flex-col bg-background">
+            {/* Cabecera limpia y ordenada */}
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-2.5">
+                <div className="flex min-w-0 items-center gap-3">
+                    {onBack && (
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 shrink-0 md:hidden"
+                            onClick={onBack}
+                            aria-label="Volver a conversaciones"
+                        >
+                            <ArrowLeft className="size-4" />
+                        </Button>
+                    )}
+
+                    <div
+                        className={cn(
+                            'flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ring-1',
+                            getAvatarClasses(avatarSeed),
                         )}
+                    >
+                        {getInitials(conversation.contact?.name, conversation.contact?.phone)}
+                    </div>
+
+                    <div className="min-w-0">
+                        <h3 className="truncate text-sm font-semibold leading-tight text-foreground">
+                            {contactDisplayName}
+                        </h3>
+                        <p className="truncate text-xs text-muted-foreground">
+                            {formatPhoneDisplay(conversation.contact?.phone)}
+                            {conversation.sucursal?.nombre
+                                ? ` · ${conversation.sucursal.nombre}`
+                                : ''}
+                        </p>
                     </div>
                 </div>
 
+                {/* Controles bien espaciados */}
                 <div className="flex flex-wrap items-center gap-2">
                     <Button
                         type="button"
-                        variant={isBotPaused ? 'outline' : 'secondary'}
+                        variant="outline"
                         size="sm"
                         onClick={() => onUpdateConversation({ bot_paused: !isBotPaused })}
                         className={cn(
-                            'h-8 gap-1.5 text-xs',
+                            'h-8 gap-1.5 px-2.5 text-xs font-medium',
                             isBotPaused
-                                ? 'border-amber-500/50 text-amber-600 dark:text-amber-400'
-                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25',
+                                ? 'border-amber-500/45 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
+                                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300',
                         )}
                         title={
                             isBotPaused
-                                ? 'Bot pausado para este chat. Haz clic para reactivarlo.'
+                                ? 'Bot pausado en este chat. Haz clic para reactivarlo.'
                                 : 'Bot activo en este chat. Haz clic para pausarlo.'
                         }
                     >
                         {isBotPaused ? (
                             <>
                                 <PauseCircle className="size-3.5" />
-                                Bot pausado
+                                <span>Bot pausado</span>
                             </>
                         ) : (
                             <>
                                 <Bot className="size-3.5" />
-                                Bot activo
+                                <span>Bot activo</span>
                             </>
                         )}
                     </Button>
 
                     <Select
-                        value={conversation.assigned_user_id ? String(conversation.assigned_user_id) : 'unassigned'}
+                        value={
+                            conversation.assigned_user_id
+                                ? String(conversation.assigned_user_id)
+                                : 'unassigned'
+                        }
                         onValueChange={(v) =>
-                            onUpdateConversation({ assigned_user_id: v === 'unassigned' ? null : Number(v) })
+                            onUpdateConversation({
+                                assigned_user_id: v === 'unassigned' ? null : Number(v),
+                            })
                         }
                     >
-                        <SelectTrigger className="h-8 w-40 text-xs">
+                        <SelectTrigger className="h-8 w-[148px] text-xs">
                             <SelectValue placeholder="Asignar agente" />
                         </SelectTrigger>
                         <SelectContent>
@@ -270,10 +399,20 @@ export default function ChatPanel({
 
                     <Select
                         value={conversation.status}
-                        onValueChange={(v) => onUpdateConversation({ status: v as ConversationStatus })}
+                        onValueChange={(v) =>
+                            onUpdateConversation({ status: v as ConversationStatus })
+                        }
                     >
-                        <SelectTrigger className="h-8 w-32 text-xs">
-                            <SelectValue />
+                        <SelectTrigger className="h-8 w-[118px] text-xs">
+                            <span className="flex items-center gap-1.5">
+                                <span
+                                    className={cn(
+                                        'size-2 shrink-0 rounded-full',
+                                        STATUS_DOT[conversation.status],
+                                    )}
+                                />
+                                <SelectValue />
+                            </span>
                         </SelectTrigger>
                         <SelectContent>
                             <SelectItem value="open">Abierto</SelectItem>
@@ -284,27 +423,36 @@ export default function ChatPanel({
 
                     <Popover>
                         <PopoverTrigger asChild>
-                            <Button variant="outline" size="sm" className="h-8 gap-1 text-xs">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 gap-1.5 px-2.5 text-xs"
+                                title="Asignar etiquetas a esta conversación"
+                            >
                                 <TagIcon className="size-3.5" />
-                                Etiquetas ({activeTagIds.length})
+                                <span>{activeTagIds.length}</span>
                             </Button>
                         </PopoverTrigger>
-                        <PopoverContent align="end" className="w-56 p-2 space-y-1">
-                            <p className="text-xs font-semibold px-1.5 pb-1">Etiquetas de conversación</p>
+                        <PopoverContent align="end" className="w-60 space-y-1.5 p-2.5">
+                            <p className="px-1.5 pb-1 text-xs font-semibold">
+                                Etiquetas de la conversación
+                            </p>
                             {tags.length === 0 ? (
-                                <p className="text-xs text-muted-foreground px-1.5 py-2">
-                                    Crea etiquetas desde la barra derecha.
+                                <p className="px-1.5 py-2 text-xs text-muted-foreground">
+                                    Crea etiquetas desde la pestaña Herramientas en el panel derecho.
                                 </p>
                             ) : (
                                 tags.map((tag) => {
                                     const checked = activeTagIds.includes(tag.id);
+
                                     return (
                                         <button
                                             key={tag.id}
                                             type="button"
                                             onClick={() => toggleTag(tag.id)}
                                             className={cn(
-                                                'flex w-full items-center justify-between rounded px-2 py-1.5 text-xs hover:bg-muted',
+                                                'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-muted',
                                                 checked && 'bg-muted font-medium',
                                             )}
                                         >
@@ -315,28 +463,51 @@ export default function ChatPanel({
                                                 />
                                                 {tag.name}
                                             </span>
-                                            {checked && <Check className="size-3.5 text-primary" />}
+                                            {checked && <Check className="size-3.5 text-emerald-500" />}
                                         </button>
                                     );
                                 })
                             )}
                         </PopoverContent>
                     </Popover>
+
+                    {onToggleContextPanel && (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            className="hidden h-8 w-8 lg:inline-flex"
+                            onClick={onToggleContextPanel}
+                            title={
+                                showContextPanel
+                                    ? 'Ocultar panel de contexto'
+                                    : 'Mostrar panel de contexto'
+                            }
+                        >
+                            {showContextPanel ? (
+                                <PanelRightClose className="size-4" />
+                            ) : (
+                                <PanelRightOpen className="size-4" />
+                            )}
+                        </Button>
+                    )}
                 </div>
-            </div>
+            </header>
 
             {/* Historial de mensajes */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-muted/20">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/25 px-5 py-4 dark:bg-zinc-950/60">
                 {loadingMessages ? (
-                    <div className="text-center text-xs text-muted-foreground py-8">
+                    <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="size-4 animate-spin" />
                         Cargando mensajes...
                     </div>
                 ) : messages.length === 0 ? (
-                    <div className="text-center text-xs text-muted-foreground py-8">
-                        Aún no hay mensajes en esta conversación.
+                    <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
+                        <MessageSquare className="size-7 opacity-40" />
+                        <p>Aún no hay mensajes en esta conversación.</p>
                     </div>
                 ) : (
-                    messages.map((msg) => {
+                    messages.map((msg, index) => {
                         const isNote = msg.direction === 'internal_note';
                         const isOutbound = msg.direction === 'outbound';
                         const mediaSrc =
@@ -347,265 +518,295 @@ export default function ChatPanel({
                             minute: '2-digit',
                         });
 
+                        const currentDateKey = getDateKey(msg.created_at);
+                        const prevDateKey =
+                            index > 0 ? getDateKey(messages[index - 1].created_at) : null;
+                        const showDateDivider = currentDateKey !== '' && currentDateKey !== prevDateKey;
+                        const hasMedia =
+                            Boolean(mediaSrc) &&
+                            (msg.message_type === 'image' ||
+                                msg.message_type === 'audio' ||
+                                msg.message_type === 'document');
+                        const hasVisibleContent = Boolean(msg.body?.trim()) || hasMedia;
+
                         return (
-                            <div
-                                key={msg.id}
-                                className={cn(
-                                    'flex flex-col max-w-[78%]',
-                                    isNote
-                                        ? 'mx-auto w-full max-w-md items-center'
-                                        : isOutbound
-                                          ? 'ml-auto items-end'
-                                          : 'mr-auto items-start',
+                            <React.Fragment key={msg.id}>
+                                {showDateDivider && (
+                                    <div className="flex justify-center py-2">
+                                        <span className="rounded-full border bg-card/90 px-3 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs">
+                                            {formatDateSeparator(msg.created_at)}
+                                        </span>
+                                    </div>
                                 )}
-                            >
+
                                 <div
                                     className={cn(
-                                        'rounded-2xl px-3.5 py-2 text-sm shadow-sm space-y-1.5',
+                                        'flex flex-col',
                                         isNote
-                                            ? 'w-full rounded-lg border border-amber-300 bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:border-amber-700 dark:text-amber-100'
+                                            ? 'mx-auto w-full max-w-lg items-center'
                                             : isOutbound
-                                              ? 'bg-primary text-primary-foreground rounded-br-sm'
-                                              : 'bg-card border text-foreground rounded-bl-sm',
+                                              ? 'ml-auto max-w-[78%] items-end'
+                                              : 'mr-auto max-w-[78%] items-start',
                                     )}
                                 >
-                                    {isNote && (
-                                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                            <StickyNote className="size-3.5" />
-                                            Nota interna {msg.sender?.name ? `· ${msg.sender.name}` : ''}
-                                        </div>
-                                    )}
-
-                                    {!isNote && isOutbound && Boolean(msg.metadata?.is_bot) && (
-                                        <div className="flex items-center gap-1 text-[10px] font-semibold opacity-90">
-                                            <Bot className="size-3" />
-                                            <span>Bot Automático</span>
-                                        </div>
-                                    )}
-
-                                    {!isNote && isOutbound && Boolean(msg.metadata?.is_system_notification) && (
-                                        <div className="flex items-center gap-1 text-[10px] font-semibold opacity-90">
-                                            <span>
-                                                🔧 Notificación FixSale
-                                                {msg.metadata?.numero_orden ? ` · #${String(msg.metadata.numero_orden)}` : ''}
-                                            </span>
-                                        </div>
-                                    )}
-
-                                    {!isNote && isOutbound && !msg.metadata?.is_bot && !msg.metadata?.is_system_notification && msg.sender?.name && (
-                                        <div className="text-[10px] font-semibold opacity-80">
-                                            {msg.sender.name}
-                                        </div>
-                                    )}
-
-                                    {msg.message_type === 'image' && mediaSrc && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setPreviewImageUrl(mediaSrc)}
-                                            className="block overflow-hidden rounded-lg border border-black/10"
-                                        >
-                                            <img
-                                                src={mediaSrc}
-                                                alt={msg.media_filename || 'Imagen'}
-                                                className="max-h-60 w-auto object-cover"
-                                            />
-                                        </button>
-                                    )}
-
-                                    {msg.message_type === 'audio' && mediaSrc && (
-                                        <audio controls preload="metadata" className="max-w-full h-9">
-                                            <source src={mediaSrc} type={msg.media_mime || 'audio/ogg'} />
-                                        </audio>
-                                    )}
-
-                                    {msg.message_type === 'document' && mediaSrc && (
-                                        <a
-                                            href={mediaSrc}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            download={msg.media_filename || undefined}
-                                            className={cn(
-                                                'flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium',
-                                                isOutbound
-                                                    ? 'border-primary-foreground/20 bg-primary-foreground/10 text-primary-foreground'
-                                                    : 'bg-muted hover:bg-muted/80',
-                                            )}
-                                        >
-                                            <FileText className="size-4 shrink-0" />
-                                            <span className="truncate max-w-[200px]">
-                                                {msg.media_filename || 'Descargar documento'}
-                                            </span>
-                                            <Download className="size-3.5 shrink-0" />
-                                        </a>
-                                    )}
-
-                                    {msg.body && (
-                                        <p className="whitespace-pre-wrap break-words leading-relaxed">
-                                            {msg.body}
-                                        </p>
-                                    )}
-
                                     <div
                                         className={cn(
-                                            'flex items-center justify-end gap-1 text-[10px]',
+                                            'space-y-1.5 text-sm shadow-xs',
                                             isNote
-                                                ? 'text-amber-700/80 dark:text-amber-300/80'
+                                                ? 'w-full rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-amber-950 dark:bg-amber-950/35 dark:text-amber-100'
                                                 : isOutbound
-                                                  ? 'text-primary-foreground/80'
-                                                  : 'text-muted-foreground',
+                                                  ? 'rounded-2xl rounded-tr-sm bg-emerald-600 px-3.5 py-2.5 text-white dark:border dark:border-emerald-700/60 dark:bg-emerald-900/95 dark:text-emerald-50'
+                                                  : 'rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-foreground',
                                         )}
                                     >
-                                        <span>{timeLabel}</span>
-                                        {isOutbound && <MessageStatusTicks status={msg.status} />}
+                                        {isNote && (
+                                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                                <StickyNote className="size-3.5" />
+                                                <span>
+                                                    Nota interna
+                                                    {msg.sender?.name ? ` · ${msg.sender.name}` : ''}
+                                                </span>
+                                            </div>
+                                        )}
+
+                                        {!isNote && isOutbound && Boolean(msg.metadata?.is_bot) && (
+                                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-100/90">
+                                                <Bot className="size-3.5" />
+                                                <span>Bot Automático</span>
+                                            </div>
+                                        )}
+
+                                        {!isNote &&
+                                            isOutbound &&
+                                            Boolean(msg.metadata?.is_system_notification) && (
+                                                <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-100/90">
+                                                    <Wrench className="size-3" />
+                                                    <span>
+                                                        Notificación FixSale
+                                                        {msg.metadata?.numero_orden
+                                                            ? ` · #${String(msg.metadata.numero_orden)}`
+                                                            : ''}
+                                                    </span>
+                                                </div>
+                                            )}
+
+                                        {!isNote &&
+                                            isOutbound &&
+                                            !msg.metadata?.is_bot &&
+                                            !msg.metadata?.is_system_notification &&
+                                            msg.sender?.name && (
+                                                <div className="text-[11px] font-medium text-emerald-100/90">
+                                                    {msg.sender.name}
+                                                </div>
+                                            )}
+
+                                        {msg.message_type === 'image' && mediaSrc && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setPreviewImageUrl(mediaSrc)}
+                                                className="block overflow-hidden rounded-lg border border-black/15"
+                                            >
+                                                <img
+                                                    src={mediaSrc}
+                                                    alt={msg.media_filename || 'Imagen'}
+                                                    className="max-h-64 w-auto object-cover"
+                                                />
+                                            </button>
+                                        )}
+
+                                        {msg.message_type === 'audio' && mediaSrc && (
+                                            <audio
+                                                controls
+                                                preload="metadata"
+                                                className="h-9 max-w-full"
+                                            >
+                                                <source
+                                                    src={mediaSrc}
+                                                    type={msg.media_mime || 'audio/ogg'}
+                                                />
+                                            </audio>
+                                        )}
+
+                                        {msg.message_type === 'document' && mediaSrc && (
+                                            <a
+                                                href={mediaSrc}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                download={msg.media_filename || undefined}
+                                                className={cn(
+                                                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
+                                                    isOutbound
+                                                        ? 'border-white/20 bg-white/10 text-white hover:bg-white/15'
+                                                        : 'bg-muted hover:bg-muted/80',
+                                                )}
+                                            >
+                                                <FileText className="size-4 shrink-0" />
+                                                <span className="max-w-[220px] truncate">
+                                                    {msg.media_filename || 'Descargar documento'}
+                                                </span>
+                                                <Download className="size-3.5 shrink-0" />
+                                            </a>
+                                        )}
+
+                                        {msg.body?.trim() ? (
+                                            <p className="break-words leading-relaxed">
+                                                {renderWhatsAppFormattedText(msg.body)}
+                                            </p>
+                                        ) : !hasVisibleContent ? (
+                                            <p
+                                                className={cn(
+                                                    'text-xs italic',
+                                                    isOutbound
+                                                        ? 'text-emerald-100/75'
+                                                        : 'text-muted-foreground',
+                                                )}
+                                            >
+                                                Mensaje sin contenido o multimedia no disponible
+                                            </p>
+                                        ) : null}
+
+                                        <div
+                                            className={cn(
+                                                'flex items-center justify-end gap-1 pt-0.5 text-[10px] tabular-nums',
+                                                isNote
+                                                    ? 'text-amber-700/80 dark:text-amber-300/80'
+                                                    : isOutbound
+                                                      ? 'text-emerald-100/80'
+                                                      : 'text-muted-foreground',
+                                            )}
+                                        >
+                                            <span>{timeLabel}</span>
+                                            {isOutbound && (
+                                                <MessageStatusTicks status={msg.status} />
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
+                            </React.Fragment>
                         );
                     })
                 )}
                 <div ref={endOfMessagesRef} />
             </div>
 
-            {/* Composer */}
-            <form onSubmit={handleSubmit} className="relative border-t bg-card p-3 space-y-2">
+            {/* Compositor unificado tipo tarjeta */}
+            <form onSubmit={handleSubmit} className="relative border-t bg-card/85 p-3.5">
                 {quickReplyMatches.length > 0 && (
-                    <div className="absolute bottom-full left-3 right-3 mb-1 max-h-52 overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg z-20">
-                        <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                    <div className="absolute right-3.5 bottom-full left-3.5 z-20 mb-2 max-h-56 overflow-y-auto rounded-xl border bg-popover p-1.5 shadow-lg">
+                        <p className="px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
                             Respuestas rápidas y plantillas FixSale
                         </p>
                         {quickReplyMatches.map((qr) => (
                             <button
                                 key={qr.key}
                                 type="button"
-                                onClick={() => setBody(qr.body)}
-                                className="flex w-full items-start justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                                onClick={() => {
+                                    setBody(qr.body);
+                                    textareaRef.current?.focus();
+                                }}
+                                className="flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
                             >
-                                <div className="min-w-0 flex-1">
+                                <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center gap-1.5">
-                                        <span className="font-semibold text-primary">{qr.shortcut}</span>
-                                        <span className="font-medium truncate">{qr.title}</span>
-                                        <Badge variant="outline" className="text-[9px] px-1 py-0">
+                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                            {qr.shortcut}
+                                        </span>
+                                        <span className="truncate font-medium">{qr.title}</span>
+                                        <Badge
+                                            variant="outline"
+                                            className="px-1.5 py-0 text-[9px]"
+                                        >
                                             {qr.source}
                                         </Badge>
                                     </div>
-                                    <p className="text-[11px] text-muted-foreground line-clamp-1">{qr.body}</p>
+                                    <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                                        {qr.body}
+                                    </p>
                                 </div>
                             </button>
                         ))}
                     </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2">
-                    <div className="inline-flex rounded-lg bg-muted p-0.5">
-                        <button
-                            type="button"
-                            onClick={() => setIsInternalNote(false)}
-                            className={cn(
-                                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                                !isInternalNote
-                                    ? 'bg-background text-foreground shadow-sm'
-                                    : 'text-muted-foreground',
-                            )}
-                        >
-                            Responder WhatsApp
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setIsInternalNote(true);
-                                setSelectedFile(null);
-                            }}
-                            className={cn(
-                                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors flex items-center gap-1',
-                                isInternalNote
-                                    ? 'bg-amber-400 text-amber-950 shadow-sm'
-                                    : 'text-muted-foreground',
-                            )}
-                        >
-                            <StickyNote className="size-3.5" />
-                            Nota Interna
-                        </button>
-                    </div>
+                <input
+                    ref={fileInputRef}
+                    type="file"
+                    className="hidden"
+                    accept="image/*,application/pdf,audio/*,.doc,.docx,.xls,.xlsx"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                />
 
-                    {selectedFile && (
-                        <div className="flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
-                            <Paperclip className="size-3" />
-                            <span className="max-w-[180px] truncate">{selectedFile.name}</span>
+                <div
+                    className={cn(
+                        'overflow-hidden rounded-xl border bg-background transition-colors focus-within:ring-2',
+                        isInternalNote
+                            ? 'border-amber-500/45 bg-amber-500/[0.06] focus-within:ring-amber-500/30'
+                            : 'border-border focus-within:ring-emerald-500/25',
+                    )}
+                >
+                    {/* Cabecera del compositor: modo + adjunto */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+                        <div className="inline-flex rounded-lg bg-muted/80 p-0.5">
+                            <button
+                                type="button"
+                                onClick={() => setIsInternalNote(false)}
+                                className={cn(
+                                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                                    !isInternalNote
+                                        ? 'bg-background text-foreground shadow-xs'
+                                        : 'text-muted-foreground hover:text-foreground',
+                                )}
+                            >
+                                WhatsApp
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => {
+                                    setIsInternalNote(true);
                                     setSelectedFile(null);
-                                    if (fileInputRef.current) fileInputRef.current.value = '';
                                 }}
-                                className="text-muted-foreground hover:text-foreground"
+                                className={cn(
+                                    'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                                    isInternalNote
+                                        ? 'bg-amber-500 text-amber-950 shadow-xs'
+                                        : 'text-muted-foreground hover:text-foreground',
+                                )}
                             >
-                                <X className="size-3.5" />
+                                <StickyNote className="size-3.5" />
+                                Nota interna
                             </button>
                         </div>
-                    )}
-                </div>
 
-                <div className="flex items-end gap-2">
-                    <input
-                        ref={fileInputRef}
-                        type="file"
-                        className="hidden"
-                        accept="image/*,application/pdf,audio/*,.doc,.docx,.xls,.xlsx"
-                        onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                    />
-                    {!isInternalNote && (
-                        <>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                className="shrink-0"
-                                onClick={() => fileInputRef.current?.click()}
-                                title="Adjuntar imagen, PDF o audio"
-                            >
-                                <Paperclip className="size-4" />
-                            </Button>
-                            {combinedTemplates.length > 0 && (
-                                <Popover>
-                                    <PopoverTrigger asChild>
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="icon"
-                                            className="shrink-0"
-                                            title="Insertar respuesta rápida o plantilla de FixSale"
-                                        >
-                                            <Zap className="size-4 text-amber-500" />
-                                        </Button>
-                                    </PopoverTrigger>
-                                    <PopoverContent align="start" className="w-72 p-1.5 max-h-64 overflow-y-auto">
-                                        <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
-                                            Plantillas y respuestas rápidas
-                                        </p>
-                                        {combinedTemplates.map((tpl) => (
-                                            <button
-                                                key={tpl.key}
-                                                type="button"
-                                                onClick={() => setBody(tpl.body)}
-                                                className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent space-y-0.5"
-                                            >
-                                                <div className="flex items-center justify-between gap-1">
-                                                    <span className="font-medium truncate">{tpl.title}</span>
-                                                    <span className="text-[10px] text-muted-foreground shrink-0">
-                                                        {tpl.source === 'Plantilla FixSale' ? 'FixSale' : tpl.shortcut}
-                                                    </span>
-                                                </div>
-                                                <p className="text-[11px] text-muted-foreground line-clamp-1">
-                                                    {tpl.body}
-                                                </p>
-                                            </button>
-                                        ))}
-                                    </PopoverContent>
-                                </Popover>
-                            )}
-                        </>
-                    )}
-                    <Textarea
+                        {selectedFile && (
+                            <div className="flex items-center gap-1.5 rounded-md border bg-muted/70 px-2.5 py-1 text-xs">
+                                <Paperclip className="size-3.5 text-muted-foreground" />
+                                <span className="max-w-[180px] truncate font-medium">
+                                    {selectedFile.name}
+                                </span>
+                                <span className="text-[11px] text-muted-foreground">
+                                    ({formatFileSize(selectedFile.size)})
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedFile(null);
+
+                                        if (fileInputRef.current) {
+                                            fileInputRef.current.value = '';
+                                        }
+                                    }}
+                                    className="ml-0.5 text-muted-foreground hover:text-foreground"
+                                    aria-label="Quitar archivo"
+                                >
+                                    <X className="size-3.5" />
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Área de texto holgada */}
+                    <textarea
+                        ref={textareaRef}
                         value={body}
                         onChange={(e) => setBody(e.target.value)}
                         onKeyDown={handleKeyDown}
@@ -613,34 +814,117 @@ export default function ChatPanel({
                         placeholder={
                             isInternalNote
                                 ? 'Escribe una nota interna solo visible para tu equipo...'
-                                : 'Escribe un mensaje o / para respuestas rápidas (Enter para enviar)...'
+                                : 'Escribe un mensaje o / para usar una respuesta rápida...'
                         }
-                        className={cn(
-                            'min-h-[44px] max-h-32 resize-none text-sm',
-                            isInternalNote && 'border-amber-300 bg-amber-50/50 dark:bg-amber-950/20',
-                        )}
+                        className="max-h-36 min-h-[60px] w-full resize-none bg-transparent px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
                     />
-                    <Button
-                        type="submit"
-                        disabled={sending || (!body.trim() && !selectedFile)}
-                        className={cn(
-                            'shrink-0 gap-1.5',
-                            isInternalNote && 'bg-amber-500 text-amber-950 hover:bg-amber-600',
-                        )}
-                    >
-                        <Send className="size-4" />
-                        {isInternalNote ? 'Guardar nota' : 'Enviar'}
-                    </Button>
+
+                    {/* Barra inferior de acciones dentro de la tarjeta */}
+                    <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
+                        <div className="flex items-center gap-1.5">
+                            {!isInternalNote && (
+                                <>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                        onClick={() => fileInputRef.current?.click()}
+                                    >
+                                        <Paperclip className="size-3.5" />
+                                        <span className="hidden sm:inline">Adjuntar</span>
+                                    </Button>
+
+                                    {combinedTemplates.length > 0 && (
+                                        <Popover>
+                                            <PopoverTrigger asChild>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                                >
+                                                    <Zap className="size-3.5 text-amber-500" />
+                                                    <span className="hidden sm:inline">
+                                                        Plantillas
+                                                    </span>
+                                                </Button>
+                                            </PopoverTrigger>
+                                            <PopoverContent
+                                                align="start"
+                                                className="max-h-72 w-80 overflow-y-auto p-1.5"
+                                            >
+                                                <p className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground">
+                                                    Plantillas y respuestas rápidas
+                                                </p>
+                                                {combinedTemplates.map((tpl) => (
+                                                    <button
+                                                        key={tpl.key}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setBody(tpl.body);
+                                                            textareaRef.current?.focus();
+                                                        }}
+                                                        className="w-full space-y-0.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="truncate font-medium">
+                                                                {tpl.title}
+                                                            </span>
+                                                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                                                                {tpl.source === 'Plantilla FixSale'
+                                                                    ? 'FixSale'
+                                                                    : tpl.shortcut}
+                                                            </span>
+                                                        </div>
+                                                        <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                                                            {tpl.body}
+                                                        </p>
+                                                    </button>
+                                                ))}
+                                            </PopoverContent>
+                                        </Popover>
+                                    )}
+                                </>
+                            )}
+
+                            <span className="hidden pl-1.5 text-[11px] text-muted-foreground xl:inline">
+                                Enter enviar · Shift+Enter nueva línea
+                            </span>
+                        </div>
+
+                        <Button
+                            type="submit"
+                            size="sm"
+                            disabled={sending || (!body.trim() && !selectedFile)}
+                            className={cn(
+                                'h-8 gap-1.5 px-4 text-xs font-medium',
+                                isInternalNote
+                                    ? 'bg-amber-500 text-amber-950 hover:bg-amber-600'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-700',
+                            )}
+                        >
+                            {sending ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                                <Send className="size-3.5" />
+                            )}
+                            {isInternalNote ? 'Guardar nota' : 'Enviar'}
+                        </Button>
+                    </div>
                 </div>
             </form>
 
-            <Dialog open={Boolean(previewImageUrl)} onOpenChange={() => setPreviewImageUrl(null)}>
+            <Dialog
+                open={Boolean(previewImageUrl)}
+                onOpenChange={() => setPreviewImageUrl(null)}
+            >
                 <DialogContent className="max-w-3xl p-2">
                     {previewImageUrl && (
                         <img
                             src={previewImageUrl}
                             alt="Vista previa"
-                            className="max-h-[80vh] w-full object-contain rounded"
+                            className="max-h-[80vh] w-full rounded object-contain"
                         />
                     )}
                 </DialogContent>

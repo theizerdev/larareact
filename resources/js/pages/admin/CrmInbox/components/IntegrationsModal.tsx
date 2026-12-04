@@ -70,10 +70,12 @@ export default function IntegrationsModal({
 
     const loadData = useCallback(async () => {
         setLoading(true);
+
         try {
             const res = await fetch('/admin/crm-inbox/api/integrations', {
                 headers: { Accept: 'application/json' },
             });
+
             if (res.ok) {
                 const json = await res.json();
                 setApiKeys(json.api_keys ?? []);
@@ -85,13 +87,48 @@ export default function IntegrationsModal({
     }, []);
 
     useEffect(() => {
-        if (open) {
-            loadData();
-        } else {
+        if (!open) {
+            return;
+        }
+
+        let cancelled = false;
+
+        const run = async () => {
+            try {
+                const res = await fetch('/admin/crm-inbox/api/integrations', {
+                    headers: { Accept: 'application/json' },
+                });
+
+                if (res.ok && !cancelled) {
+                    const json = await res.json();
+
+                    if (!cancelled) {
+                        setApiKeys(json.api_keys ?? []);
+                        setWebhooks(json.webhooks ?? []);
+                    }
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoading(false);
+                }
+            }
+        };
+
+        void run();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [open]);
+
+    const handleOpenChange = (next: boolean) => {
+        if (!next) {
             setPlainKeyOnce(null);
             setPlainSecretOnce(null);
         }
-    }, [open, loadData]);
+
+        onOpenChange(next);
+    };
 
     const copyText = (text: string) => {
         navigator.clipboard?.writeText(text);
@@ -100,7 +137,10 @@ export default function IntegrationsModal({
 
     const handleCreateKey = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!keyName.trim() || selectedScopes.length === 0) return;
+
+        if (!keyName.trim() || selectedScopes.length === 0) {
+return;
+}
 
         const res = await fetch('/admin/crm-inbox/api/integrations/api-keys', {
             method: 'POST',
@@ -117,6 +157,7 @@ export default function IntegrationsModal({
         });
 
         const json = await res.json();
+
         if (res.ok) {
             setPlainKeyOnce(json.plain_key);
             setKeyName('');
@@ -132,7 +173,10 @@ export default function IntegrationsModal({
             method: 'PATCH',
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
         });
-        if (res.ok) loadData();
+
+        if (res.ok) {
+loadData();
+}
     };
 
     const handleDeleteKey = async (id: number) => {
@@ -140,6 +184,7 @@ export default function IntegrationsModal({
             method: 'DELETE',
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
         });
+
         if (res.ok) {
             toast.success('API Key eliminada');
             loadData();
@@ -148,7 +193,10 @@ export default function IntegrationsModal({
 
     const handleCreateWebhook = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!whName.trim() || !whUrl.trim() || selectedEvents.length === 0) return;
+
+        if (!whName.trim() || !whUrl.trim() || selectedEvents.length === 0) {
+return;
+}
 
         const res = await fetch('/admin/crm-inbox/api/integrations/webhooks', {
             method: 'POST',
@@ -166,6 +214,7 @@ export default function IntegrationsModal({
         });
 
         const json = await res.json();
+
         if (res.ok) {
             setPlainSecretOnce(json.plain_secret);
             setWhName('');
@@ -183,11 +232,13 @@ export default function IntegrationsModal({
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
         });
         const json = await res.json();
+
         if (json.ok) {
             toast.success(`Prueba exitosa (HTTP ${json.delivery?.response_status})`);
         } else {
             toast.error(`Fallo prueba (HTTP ${json.delivery?.response_status ?? 'ERR'})`);
         }
+
         loadDeliveries(wh);
         loadData();
     };
@@ -197,6 +248,7 @@ export default function IntegrationsModal({
         const res = await fetch(`/admin/crm-inbox/api/integrations/webhooks/${wh.id}/deliveries`, {
             headers: { Accept: 'application/json' },
         });
+
         if (res.ok) {
             const json = await res.json();
             setDeliveries(json.deliveries ?? []);
@@ -208,6 +260,7 @@ export default function IntegrationsModal({
             method: 'DELETE',
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
         });
+
         if (res.ok) {
             toast.success('Webhook eliminado');
             loadData();
@@ -220,8 +273,8 @@ export default function IntegrationsModal({
   -d '{"phone":"584121234567","message":"Hola desde sistema externo"}'`;
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-3xl max-h-[88vh] overflow-y-auto">
+        <Dialog open={open} onOpenChange={handleOpenChange}>
+            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl p-6">
                 <DialogHeader>
                     <DialogTitle>Integraciones CRMInbox (API REST & Webhooks)</DialogTitle>
                     <DialogDescription>
@@ -258,22 +311,22 @@ export default function IntegrationsModal({
                             </div>
                         )}
 
-                        <form onSubmit={handleCreateKey} className="rounded-lg border p-3 space-y-3">
-                            <p className="text-xs font-semibold">Generar nueva API Key</p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div className="space-y-1">
+                        <form onSubmit={handleCreateKey} className="space-y-4 rounded-xl border bg-muted/20 p-4">
+                            <p className="text-sm font-semibold">Generar nueva API Key</p>
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <div className="space-y-1.5">
                                     <Label className="text-xs">Nombre del proyecto</Label>
                                     <Input
                                         value={keyName}
                                         onChange={(e) => setKeyName(e.target.value)}
                                         placeholder="Ej. WispHub Producción"
-                                        className="h-8 text-xs"
+                                        className="h-9 text-sm"
                                     />
                                 </div>
-                                <div className="space-y-1">
+                                <div className="space-y-1.5">
                                     <Label className="text-xs">Sucursal (opcional)</Label>
                                     <Select value={keySucursalId} onValueChange={setKeySucursalId}>
-                                        <SelectTrigger className="h-8 text-xs">
+                                        <SelectTrigger className="h-9 text-sm">
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -396,22 +449,22 @@ export default function IntegrationsModal({
                             </div>
                         )}
 
-                        <form onSubmit={handleCreateWebhook} className="rounded-lg border p-3 space-y-3">
-                            <p className="text-xs font-semibold">Registrar Webhook saliente</p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div className="space-y-1">
+                        <form onSubmit={handleCreateWebhook} className="space-y-4 rounded-xl border bg-muted/20 p-4">
+                            <p className="text-sm font-semibold">Registrar Webhook saliente</p>
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <div className="space-y-1.5">
                                     <Label className="text-xs">Nombre</Label>
                                     <Input
                                         value={whName}
                                         onChange={(e) => setWhName(e.target.value)}
                                         placeholder="Ej. Listener WispHub"
-                                        className="h-8 text-xs"
+                                        className="h-9 text-sm"
                                     />
                                 </div>
-                                <div className="space-y-1">
+                                <div className="space-y-1.5">
                                     <Label className="text-xs">Sucursal</Label>
                                     <Select value={whSucursalId} onValueChange={setWhSucursalId}>
-                                        <SelectTrigger className="h-8 text-xs">
+                                        <SelectTrigger className="h-9 text-sm">
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -425,14 +478,14 @@ export default function IntegrationsModal({
                                     </Select>
                                 </div>
                             </div>
-                            <div className="space-y-1">
+                            <div className="space-y-1.5">
                                 <Label className="text-xs">URL destino (HTTPS)</Label>
                                 <Input
                                     type="url"
                                     value={whUrl}
                                     onChange={(e) => setWhUrl(e.target.value)}
                                     placeholder="https://tusistema.com/webhooks/fixsale"
-                                    className="h-8 text-xs"
+                                    className="h-9 text-sm"
                                 />
                             </div>
                             <div className="space-y-1.5">

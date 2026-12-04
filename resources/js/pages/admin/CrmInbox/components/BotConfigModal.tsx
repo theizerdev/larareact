@@ -20,7 +20,7 @@ import {
     Trash2,
     X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -180,10 +180,16 @@ function KeywordInput({
             .split(',')
             .map((p) => p.trim())
             .filter(Boolean);
-        if (parts.length === 0) return;
+
+        if (parts.length === 0) {
+return;
+}
+
         const merged = [...value];
         parts.forEach((p) => {
-            if (!merged.some((k) => k.toLowerCase() === p.toLowerCase())) merged.push(p);
+            if (!merged.some((k) => k.toLowerCase() === p.toLowerCase())) {
+merged.push(p);
+}
         });
         onChange(merged);
         setDraft('');
@@ -211,6 +217,7 @@ function KeywordInput({
                 value={draft}
                 onChange={(e) => {
                     const v = e.target.value;
+
                     if (v.includes(',')) {
                         commit(v);
                     } else {
@@ -276,30 +283,49 @@ export default function BotConfigModal({
         [csrfToken],
     );
 
-    const loadConfig = useCallback(async () => {
-        setLoading(true);
-        try {
-            const res = await fetch('/admin/crm-inbox/api/bot/config', {
-                headers: { Accept: 'application/json' },
-            });
-            if (res.ok) {
-                const json = await res.json();
-                setSetting(json.setting);
-                setSavedSnapshot(JSON.stringify(json.setting));
-                setRules(json.rules ?? []);
-            } else {
-                toast.error('No se pudo cargar la configuración del Bot');
-            }
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
     useEffect(() => {
-        if (open) {
-            loadConfig();
+        if (!open) {
+            return;
         }
-    }, [open, loadConfig]);
+
+        let cancelled = false;
+
+        const run = async () => {
+            try {
+                const res = await fetch('/admin/crm-inbox/api/bot/config', {
+                    headers: { Accept: 'application/json' },
+                });
+
+                if (cancelled) {
+                    return;
+                }
+
+                if (res.ok) {
+                    const json = await res.json();
+
+                    if (cancelled) {
+                        return;
+                    }
+
+                    setSetting(json.setting);
+                    setSavedSnapshot(JSON.stringify(json.setting));
+                    setRules(json.rules ?? []);
+                } else {
+                    toast.error('No se pudo cargar la configuración del Bot');
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoading(false);
+                }
+            }
+        };
+
+        void run();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [open]);
 
     useEffect(() => {
         simEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -309,9 +335,11 @@ export default function BotConfigModal({
         if (!next && isDirty && !window.confirm('Tienes cambios sin guardar en la configuración del Bot. ¿Cerrar de todos modos?')) {
             return;
         }
+
         if (!next) {
             setConfirmDeleteId(null);
         }
+
         onOpenChange(next);
     };
 
@@ -320,8 +348,12 @@ export default function BotConfigModal({
     };
 
     const handleSaveConfig = async () => {
-        if (!setting) return;
+        if (!setting) {
+return;
+}
+
         setSaving(true);
+
         try {
             const res = await fetch('/admin/crm-inbox/api/bot/config', {
                 method: 'PUT',
@@ -329,6 +361,7 @@ export default function BotConfigModal({
                 body: JSON.stringify(setting),
             });
             const json = await res.json();
+
             if (res.ok) {
                 setSetting(json.setting);
                 setSavedSnapshot(JSON.stringify(json.setting));
@@ -344,12 +377,15 @@ export default function BotConfigModal({
     };
 
     const handleDiscard = () => {
-        if (!savedSnapshot) return;
+        if (!savedSnapshot) {
+return;
+}
+
         setSetting(JSON.parse(savedSnapshot));
     };
 
     // ── Menú ───────────────────────────────────────────────
-    const menuOptions = setting?.menu_options ?? [];
+    const menuOptions = useMemo(() => setting?.menu_options ?? [], [setting?.menu_options]);
 
     const updateMenuOption = (idx: number, patch: Partial<CrmBotMenuOption>) => {
         const copy = [...menuOptions];
@@ -359,17 +395,28 @@ export default function BotConfigModal({
 
     const moveMenuOption = (idx: number, dir: -1 | 1) => {
         const target = idx + dir;
-        if (target < 0 || target >= menuOptions.length) return;
+
+        if (target < 0 || target >= menuOptions.length) {
+return;
+}
+
         const copy = [...menuOptions];
         [copy[idx], copy[target]] = [copy[target], copy[idx]];
         patchSetting({ menu_options: copy });
     };
 
     const addMenuOption = () => {
-        if (menuOptions.length >= MAX_MENU_OPTIONS) return;
+        if (menuOptions.length >= MAX_MENU_OPTIONS) {
+return;
+}
+
         const usedKeys = new Set(menuOptions.map((o) => o.key));
         let nextKey = menuOptions.length + 1;
-        while (usedKeys.has(String(nextKey))) nextKey++;
+
+        while (usedKeys.has(String(nextKey))) {
+nextKey++;
+}
+
         patchSetting({
             menu_options: [...menuOptions, { key: String(nextKey), label: '', action_type: 'reply', response_text: '' }],
         });
@@ -380,13 +427,19 @@ export default function BotConfigModal({
     };
 
     const insertVariable = (variable: string) => {
-        if (!setting) return;
+        if (!setting) {
+return;
+}
+
         const el = welcomeRef.current;
         const current = setting.welcome_message ?? '';
+
         if (!el) {
             patchSetting({ welcome_message: current + variable });
+
             return;
         }
+
         const start = el.selectionStart ?? current.length;
         const end = el.selectionEnd ?? current.length;
         const next = current.slice(0, start) + variable + current.slice(end);
@@ -398,7 +451,10 @@ export default function BotConfigModal({
     };
 
     const toggleWorkingDay = (day: number) => {
-        if (!setting) return;
+        if (!setting) {
+return;
+}
+
         const exists = setting.working_days.includes(day);
         const next = exists
             ? setting.working_days.filter((d) => d !== day)
@@ -409,10 +465,20 @@ export default function BotConfigModal({
     // ── Reglas ─────────────────────────────────────────────
     const filteredRules = useMemo(() => {
         const term = ruleSearch.trim().toLowerCase();
+
         return rules.filter((r) => {
-            if (ruleFilter === 'active' && !r.is_active) return false;
-            if (ruleFilter === 'inactive' && r.is_active) return false;
-            if (!term) return true;
+            if (ruleFilter === 'active' && !r.is_active) {
+return false;
+}
+
+            if (ruleFilter === 'inactive' && r.is_active) {
+return false;
+}
+
+            if (!term) {
+return true;
+}
+
             return (
                 r.name.toLowerCase().includes(term) ||
                 r.keywords.some((k) => k.toLowerCase().includes(term)) ||
@@ -442,16 +508,22 @@ export default function BotConfigModal({
 
     const handleSubmitRule = async (e: React.FormEvent) => {
         e.preventDefault();
+
         if (!ruleForm.name.trim()) {
             toast.error('Ponle un nombre a la regla');
+
             return;
         }
+
         if (ruleForm.keywords.length === 0) {
             toast.error('Agrega al menos una palabra clave');
+
             return;
         }
+
         if (ruleForm.action_type === 'reply' && !ruleForm.response_text.trim()) {
             toast.error('Escribe el texto que responderá el bot');
+
             return;
         }
 
@@ -468,6 +540,7 @@ export default function BotConfigModal({
         };
 
         setSavingRule(true);
+
         try {
             const isEdit = editingRuleId !== null;
             const res = await fetch(
@@ -479,9 +552,11 @@ export default function BotConfigModal({
                 },
             );
             const json = await res.json();
+
             if (res.ok && json.rule) {
                 setRules((prev) => {
                     const next = isEdit ? prev.map((r) => (r.id === json.rule.id ? json.rule : r)) : [...prev, json.rule];
+
                     return [...next].sort((a, b) => a.priority - b.priority || a.id - b.id);
                 });
                 toast.success(isEdit ? 'Regla actualizada' : 'Regla creada');
@@ -503,8 +578,10 @@ export default function BotConfigModal({
             body: JSON.stringify({ is_active: !rule.is_active }),
         });
         const json = await res.json();
+
         if (res.ok && json.rule) {
             setRules((prev) => prev.map((r) => (r.id === rule.id ? json.rule : r)));
+
             if (editingRuleId === rule.id) {
                 setRuleForm((f) => ({ ...f, is_active: json.rule.is_active }));
             }
@@ -518,9 +595,14 @@ export default function BotConfigModal({
             method: 'DELETE',
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
         });
+
         if (res.ok) {
             setRules((prev) => prev.filter((r) => r.id !== id));
-            if (editingRuleId === id) startNewRule();
+
+            if (editingRuleId === id) {
+startNewRule();
+}
+
             setConfirmDeleteId(null);
             toast.success('Regla eliminada');
         } else {
@@ -532,10 +614,17 @@ export default function BotConfigModal({
     const runSimulation = async (textToTest?: string, stateOverride?: string | null) => {
         const msg = (textToTest ?? simInput).trim();
         const stateToSend = stateOverride !== undefined ? stateOverride : simState;
-        if (!msg || simLoading) return;
+
+        if (!msg || simLoading) {
+return;
+}
+
         setSimLoading(true);
         setSimMessages((prev) => [...prev, { id: Date.now(), from: 'user', text: msg }]);
-        if (!textToTest) setSimInput('');
+
+        if (!textToTest) {
+setSimInput('');
+}
 
         try {
             const res = await fetch('/admin/crm-inbox/api/bot/simulate', {
@@ -592,6 +681,7 @@ export default function BotConfigModal({
             .slice(0, 4)
             .map((r) => r.keywords[0])
             .filter(Boolean);
+
         return Array.from(new Set([...base, ...ruleKws, 'APROBAR']));
     }, [menuOptions, rules]);
 
@@ -675,6 +765,7 @@ export default function BotConfigModal({
                             {navItems.map((item) => {
                                 const Icon = item.icon;
                                 const active = section === item.key;
+
                                 return (
                                     <button
                                         key={item.key}
@@ -943,6 +1034,7 @@ export default function BotConfigModal({
                                             <div className="flex flex-wrap gap-1.5">
                                                 {WEEK_DAYS.map((d) => {
                                                     const active = setting.working_days.includes(d.day);
+
                                                     return (
                                                         <button
                                                             key={d.day}
@@ -1113,6 +1205,7 @@ export default function BotConfigModal({
                                             ) : (
                                                 filteredRules.map((r) => {
                                                     const isEditing = editingRuleId === r.id;
+
                                                     return (
                                                         <div
                                                             key={r.id}

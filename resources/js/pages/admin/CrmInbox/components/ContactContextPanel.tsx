@@ -1,22 +1,33 @@
 import { Link } from '@inertiajs/react';
 import {
+    Check,
+    ClipboardList,
+    Copy,
+    CornerDownLeft,
     ExternalLink,
+    Loader2,
     Plus,
     Save,
     Send,
     ShoppingBag,
+    Sliders,
+    Tag as TagIcon,
+    Trash2,
+    User,
     UserCheck,
     UserPlus,
     Wallet,
     Wrench,
+    X,
     Zap,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
 import type {
     CrmContact,
     CrmQuickReply,
@@ -24,6 +35,7 @@ import type {
     FixSaleContextData,
     FixSaleOrdenReparacionContext,
 } from '../types';
+import { formatPhoneDisplay, getAvatarClasses, getInitials } from '../utils';
 
 interface ContactContextPanelProps {
     contact: CrmContact | null;
@@ -40,9 +52,23 @@ interface ContactContextPanelProps {
     onPromoteToClient: () => Promise<void>;
     onInsertDraft: (text: string) => void;
     onCreateTag: (name: string, color: string) => Promise<void>;
+    onDeleteTag?: (id: number) => Promise<void>;
     onCreateQuickReply: (shortcut: string, title: string, body: string) => Promise<void>;
     onDeleteQuickReply: (id: number) => Promise<void>;
 }
+
+type ContextTab = 'fixsale' | 'profile' | 'tools';
+
+const TAG_SWATCHES = [
+    '#10b981',
+    '#0ea5e9',
+    '#3b82f6',
+    '#6366f1',
+    '#8b5cf6',
+    '#f59e0b',
+    '#ef4444',
+    '#64748b',
+];
 
 export default function ContactContextPanel({
     contact,
@@ -54,41 +80,80 @@ export default function ContactContextPanel({
     onPromoteToClient,
     onInsertDraft,
     onCreateTag,
+    onDeleteTag,
     onCreateQuickReply,
     onDeleteQuickReply,
 }: ContactContextPanelProps) {
-    const [name, setName] = useState('');
-    const [email, setEmail] = useState('');
-    const [notes, setNotes] = useState('');
-    const [externalRef, setExternalRef] = useState('');
+    const [activeTab, setActiveTab] = useState<ContextTab>('fixsale');
+    const [name, setName] = useState(contact?.name ?? '');
+    const [email, setEmail] = useState(contact?.email ?? '');
+    const [notes, setNotes] = useState(contact?.notes ?? '');
+    const [externalRef, setExternalRef] = useState(contact?.external_ref ?? '');
     const [saving, setSaving] = useState(false);
     const [promoting, setPromoting] = useState(false);
+    const [copiedPhone, setCopiedPhone] = useState(false);
 
     const [newTagName, setNewTagName] = useState('');
-    const [newTagColor, setNewTagColor] = useState('#3b82f6');
+    const [newTagColor, setNewTagColor] = useState(TAG_SWATCHES[0]);
+    const [creatingTag, setCreatingTag] = useState(false);
 
     const [qrShortcut, setQrShortcut] = useState('');
     const [qrTitle, setQrTitle] = useState('');
     const [qrBody, setQrBody] = useState('');
+    const [creatingQr, setCreatingQr] = useState(false);
 
-    useEffect(() => {
+    const contactSignature = `${contact?.id ?? ''}|${contact?.name ?? ''}|${contact?.email ?? ''}|${contact?.notes ?? ''}|${contact?.external_ref ?? ''}`;
+    const [syncedSignature, setSyncedSignature] = useState(contactSignature);
+
+    if (contactSignature !== syncedSignature) {
+        setSyncedSignature(contactSignature);
         setName(contact?.name ?? '');
         setEmail(contact?.email ?? '');
         setNotes(contact?.notes ?? '');
         setExternalRef(contact?.external_ref ?? '');
-    }, [contact]);
+        setCopiedPhone(false);
+    }
 
     if (!contact) {
         return (
-            <div className="flex h-full items-center justify-center border-l bg-card p-6 text-center text-xs text-muted-foreground">
-                Ficha CRM y contexto de FixSale (Cliente, Órdenes de Reparación y Ventas POS) aparecerán aquí al seleccionar un chat.
+            <div className="flex h-full flex-col items-center justify-center gap-3 bg-card p-6 text-center">
+                <div className="flex size-11 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                    <User className="size-5" />
+                </div>
+                <div className="max-w-[230px] space-y-1">
+                    <p className="text-sm font-medium text-foreground">Contexto CRM y FixSale</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                        Al elegir un chat verás aquí la ficha del cliente, sus órdenes de reparación, ventas POS y herramientas.
+                    </p>
+                </div>
             </div>
         );
     }
 
+    const isProfileDirty =
+        name !== (contact.name ?? '') ||
+        email !== (contact.email ?? '') ||
+        notes !== (contact.notes ?? '') ||
+        externalRef !== (contact.external_ref ?? '');
+
+    const hasPreQuote =
+        Boolean(contact.custom_fields?.cotizacion_dispositivo) ||
+        Boolean(contact.custom_fields?.cotizacion_falla);
+
+    const createOrderHref = `/admin/reparaciones/create?crm_contact_id=${contact.id}${
+        fixSaleContext?.cliente?.id ? `&cliente_id=${fixSaleContext.cliente.id}` : ''
+    }`;
+
+    const handleCopyPhone = () => {
+        navigator.clipboard?.writeText(contact.phone);
+        setCopiedPhone(true);
+        window.setTimeout(() => setCopiedPhone(false), 1800);
+    };
+
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
         setSaving(true);
+
         try {
             await onSaveContact({ name, email, notes, external_ref: externalRef });
         } finally {
@@ -98,6 +163,7 @@ export default function ContactContextPanel({
 
     const handlePromote = async () => {
         setPromoting(true);
+
         try {
             await onPromoteToClient();
         } finally {
@@ -107,358 +173,677 @@ export default function ContactContextPanel({
 
     const handleSendTracking = (orden: FixSaleOrdenReparacionContext) => {
         const draft = `Hola ${contact.name || ''}, aquí tienes el seguimiento actualizado de tu orden #${orden.numero_orden} (${orden.dispositivo || 'Equipo'} · Estado: ${orden.estado_label}): ${orden.tracking_url}`;
+
         onInsertDraft(draft.replace(/\s+/g, ' ').trim());
     };
 
     const handleAddTag = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newTagName.trim()) return;
-        await onCreateTag(newTagName.trim(), newTagColor);
-        setNewTagName('');
+
+        if (!newTagName.trim()) {
+            return;
+        }
+
+        setCreatingTag(true);
+
+        try {
+            await onCreateTag(newTagName.trim(), newTagColor);
+            setNewTagName('');
+        } finally {
+            setCreatingTag(false);
+        }
     };
 
     const handleAddQuickReply = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!qrShortcut.trim() || !qrTitle.trim() || !qrBody.trim()) return;
-        await onCreateQuickReply(qrShortcut.trim(), qrTitle.trim(), qrBody.trim());
-        setQrShortcut('');
-        setQrTitle('');
-        setQrBody('');
+
+        if (!qrShortcut.trim() || !qrTitle.trim() || !qrBody.trim()) {
+            return;
+        }
+
+        setCreatingQr(true);
+
+        try {
+            await onCreateQuickReply(qrShortcut.trim(), qrTitle.trim(), qrBody.trim());
+            setQrShortcut('');
+            setQrTitle('');
+            setQrBody('');
+        } finally {
+            setCreatingQr(false);
+        }
     };
 
+    const avatarSeed = String(contact.phone || contact.name || contact.id);
+
+    const tabs: { key: ContextTab; label: string; icon: React.ElementType; count?: number }[] = [
+        {
+            key: 'fixsale',
+            label: 'FixSale',
+            icon: Wrench,
+            count: fixSaleContext?.ordenes_reparacion?.length || undefined,
+        },
+        { key: 'profile', label: 'Perfil', icon: User },
+        { key: 'tools', label: 'Herramientas', icon: Sliders },
+    ];
+
     return (
-        <div className="flex h-full flex-col border-l bg-card overflow-y-auto divide-y">
-            {/* Bloque Contexto FixSale primero para visibilidad operativa inmediata */}
-            <div className="p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                        <Wrench className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                            Contexto FixSale
-                        </h3>
+        <div className="flex h-full flex-col bg-card">
+            {/* Tarjeta de identidad del contacto */}
+            <div className="space-y-3 border-b p-4">
+                <div className="flex items-start gap-3">
+                    <div
+                        className={cn(
+                            'flex size-11 shrink-0 items-center justify-center rounded-full text-sm font-semibold ring-1',
+                            getAvatarClasses(avatarSeed),
+                        )}
+                    >
+                        {getInitials(contact.name, contact.phone)}
                     </div>
-                    <div className="flex items-center gap-1">
-                        <Link
-                            href="/admin/reparaciones/create"
-                            className="rounded border px-1.5 py-0.5 text-[10px] font-medium hover:bg-muted"
-                        >
-                            + Reparación
-                        </Link>
-                        <Link
-                            href="/admin/ventas/terminal"
-                            className="rounded border px-1.5 py-0.5 text-[10px] font-medium hover:bg-muted flex items-center gap-0.5"
-                        >
-                            <Wallet className="size-2.5" />
-                            POS
-                        </Link>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                            <h3 className="truncate text-sm font-semibold text-foreground">
+                                {contact.name || 'Contacto sin nombre'}
+                            </h3>
+                            <Badge
+                                variant="outline"
+                                className={cn(
+                                    'shrink-0 text-[10px]',
+                                    fixSaleContext?.cliente
+                                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                        : 'text-muted-foreground',
+                                )}
+                            >
+                                {fixSaleContext?.cliente ? 'Cliente' : 'Prospecto'}
+                            </Badge>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                            <span className="truncate font-mono text-xs text-muted-foreground">
+                                {formatPhoneDisplay(contact.phone)}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={handleCopyPhone}
+                                className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                title="Copiar teléfono"
+                            >
+                                {copiedPhone ? (
+                                    <Check className="size-3 text-emerald-500" />
+                                ) : (
+                                    <Copy className="size-3" />
+                                )}
+                            </button>
+                        </div>
                     </div>
                 </div>
 
-                {loadingContext ? (
-                    <p className="text-xs text-muted-foreground">Buscando cliente, reparaciones y ventas...</p>
-                ) : (
-                    <>
-                        {fixSaleContext?.cliente ? (
-                            <div className="rounded-lg border bg-emerald-500/5 border-emerald-500/30 p-2.5 space-y-1 text-xs">
-                                <div className="flex items-center justify-between gap-1.5">
-                                    <span className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400 truncate">
-                                        <UserCheck className="size-3.5 shrink-0" />
-                                        {fixSaleContext.cliente.nombre}
-                                    </span>
-                                    <Badge variant="outline" className="text-[10px] border-emerald-500/40">
-                                        Cliente
-                                    </Badge>
-                                </div>
-                                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                                    <span>Saldo pendiente:</span>
-                                    <span className="font-semibold text-foreground">
-                                        ${fixSaleContext.cliente.saldo_pendiente.toFixed(2)}
-                                    </span>
-                                </div>
+                {/* Acciones rápidas holgadas */}
+                <div className="grid grid-cols-2 gap-2">
+                    <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                        <Link href={createOrderHref}>
+                            <Wrench className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                            Nueva Orden
+                        </Link>
+                    </Button>
+                    <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                        <Link href="/admin/ventas/terminal">
+                            <Wallet className="size-3.5 text-sky-600 dark:text-sky-400" />
+                            Abrir POS
+                        </Link>
+                    </Button>
+                </div>
+            </div>
+
+            {/* Navegación interna en 3 pestañas limpias */}
+            <div className="grid grid-cols-3 border-b bg-muted/20 px-2 pt-1">
+                {tabs.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.key;
+
+                    return (
+                        <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => setActiveTab(item.key)}
+                            className={cn(
+                                'flex items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-medium transition-colors',
+                                active
+                                    ? 'border-emerald-500 font-semibold text-foreground'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground',
+                            )}
+                        >
+                            <Icon className="size-3.5 shrink-0" />
+                            <span>{item.label}</span>
+                            {item.count !== undefined && (
+                                <span className="rounded-full bg-emerald-500/15 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                    {item.count}
+                                </span>
+                            )}
+                        </button>
+                    );
+                })}
+            </div>
+
+            {/* Contenido de la pestaña activa */}
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {/* TAB 1: CONTEXTO FIXSALE */}
+                {activeTab === 'fixsale' && (
+                    <div className="space-y-4">
+                        {loadingContext ? (
+                            <div className="space-y-3 py-4">
+                                <div className="h-16 animate-pulse rounded-xl bg-muted/70" />
+                                <div className="h-24 animate-pulse rounded-xl bg-muted/70" />
                             </div>
                         ) : (
-                            <div className="rounded-lg border border-dashed p-2.5 space-y-2 text-xs">
-                                <p className="text-muted-foreground text-[11px]">
-                                    Este número aún no está registrado como Cliente en FixSale.
-                                </p>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 w-full gap-1.5 text-xs"
-                                    disabled={promoting}
-                                    onClick={handlePromote}
-                                >
-                                    <UserPlus className="size-3.5" />
-                                    {promoting ? 'Registrando...' : 'Registrar como Cliente FixSale'}
-                                </Button>
-                            </div>
-                        )}
-
-                        {/* Pre-cotización capturada por Bot */}
-                        {(Boolean(contact.custom_fields?.cotizacion_dispositivo) ||
-                            Boolean(contact.custom_fields?.cotizacion_falla)) && (
-                            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
-                                <div className="flex items-center justify-between gap-1">
-                                    <span className="font-semibold text-amber-800 dark:text-amber-300">
-                                        📋 Pre-cotización capturada
-                                    </span>
-                                    <Badge variant="outline" className="text-[10px] border-amber-500/40">
-                                        Lead Bot
-                                    </Badge>
-                                </div>
-                                {Boolean(contact.custom_fields?.cotizacion_dispositivo) && (
-                                    <p className="text-[11px]">
-                                        <span className="font-medium">Equipo:</span>{' '}
-                                        {String(contact.custom_fields?.cotizacion_dispositivo)}
-                                    </p>
-                                )}
-                                {Boolean(contact.custom_fields?.cotizacion_falla) && (
-                                    <p className="text-[11px]">
-                                        <span className="font-medium">Falla:</span>{' '}
-                                        {String(contact.custom_fields?.cotizacion_falla)}
-                                    </p>
-                                )}
-                                <Link
-                                    href={`/admin/reparaciones/create?crm_contact_id=${contact.id}${fixSaleContext?.cliente?.id ? `&cliente_id=${fixSaleContext.cliente.id}` : ''}`}
-                                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 transition-colors"
-                                >
-                                    <Wrench className="size-3" />
-                                    Crear Orden con estos datos
-                                </Link>
-                            </div>
-                        )}
-
-                        {/* Órdenes de Reparación */}
-                        <div className="space-y-1.5">
-                            <p className="text-[11px] font-medium text-muted-foreground">
-                                Órdenes de Reparación ({fixSaleContext?.ordenes_reparacion?.length ?? 0})
-                            </p>
-                            {fixSaleContext?.ordenes_reparacion?.length ? (
-                                fixSaleContext.ordenes_reparacion.map((orden) => (
-                                    <div
-                                        key={orden.id}
-                                        className="rounded-lg border p-2 text-xs space-y-1.5 hover:bg-muted/30 transition-colors"
-                                    >
-                                        <div className="flex items-center justify-between gap-2">
-                                            <Link
-                                                href={orden.url}
-                                                className="font-semibold text-primary hover:underline flex items-center gap-1"
-                                            >
-                                                #{orden.numero_orden}
-                                                <ExternalLink className="size-3" />
-                                            </Link>
-                                            <span className="text-[11px] font-medium">
-                                                ${orden.costo_estimado.toFixed(2)}
+                            <>
+                                {/* Estado de Cliente */}
+                                {fixSaleContext?.cliente ? (
+                                    <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5">
+                                        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                            <UserCheck className="size-4 shrink-0" />
+                                            <span className="truncate">
+                                                {fixSaleContext.cliente.nombre}
                                             </span>
                                         </div>
-                                        <p className="truncate font-medium text-[11px]">
-                                            {orden.dispositivo || 'Equipo en taller'}
-                                        </p>
-                                        <div className="flex items-center justify-between gap-1">
-                                            <Badge variant="secondary" className="text-[10px]">
-                                                {orden.estado_label}
-                                            </Badge>
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="ghost"
-                                                className="h-6 px-2 text-[10px] gap-1 text-emerald-600 dark:text-emerald-400"
-                                                onClick={() => handleSendTracking(orden)}
-                                            >
-                                                <Send className="size-2.5" />
-                                                Enviar tracking
-                                            </Button>
+                                        <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                                            <div className="rounded-lg bg-background/80 px-2.5 py-1.5">
+                                                <p className="text-[10px] text-muted-foreground">
+                                                    Saldo pendiente
+                                                </p>
+                                                <p className="font-semibold text-foreground tabular-nums">
+                                                    ${fixSaleContext.cliente.saldo_pendiente.toFixed(2)}
+                                                </p>
+                                            </div>
+                                            <div className="rounded-lg bg-background/80 px-2.5 py-1.5">
+                                                <p className="text-[10px] text-muted-foreground">
+                                                    Límite crédito
+                                                </p>
+                                                <p className="font-semibold text-foreground tabular-nums">
+                                                    ${fixSaleContext.cliente.limite_credito.toFixed(2)}
+                                                </p>
+                                            </div>
                                         </div>
                                     </div>
-                                ))
-                            ) : (
-                                <p className="text-[11px] text-muted-foreground">Sin órdenes vinculadas.</p>
-                            )}
-                        </div>
+                                ) : (
+                                    <div className="space-y-2.5 rounded-xl border border-dashed p-3.5">
+                                        <p className="text-xs leading-relaxed text-muted-foreground">
+                                            Este número todavía no está vinculado a un cliente en FixSale.
+                                        </p>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-9 w-full gap-1.5 text-xs font-medium"
+                                            disabled={promoting}
+                                            onClick={handlePromote}
+                                        >
+                                            {promoting ? (
+                                                <Loader2 className="size-3.5 animate-spin" />
+                                            ) : (
+                                                <UserPlus className="size-3.5" />
+                                            )}
+                                            {promoting
+                                                ? 'Registrando...'
+                                                : 'Registrar como Cliente FixSale'}
+                                        </Button>
+                                    </div>
+                                )}
 
-                        {/* Ventas POS Recientes */}
-                        {Boolean(fixSaleContext?.ventas_recientes?.length) && (
-                            <div className="space-y-1.5">
-                                <p className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
-                                    <ShoppingBag className="size-3" />
-                                    Ventas POS Recientes ({fixSaleContext?.ventas_recientes.length})
-                                </p>
-                                {fixSaleContext?.ventas_recientes.map((sale) => (
-                                    <div
-                                        key={sale.id}
-                                        className="flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-[11px]"
-                                    >
-                                        <div className="min-w-0">
-                                            <span className="font-semibold">{sale.codigo_ticket}</span>
-                                            <p className="text-[10px] text-muted-foreground">
-                                                {sale.fecha || ''} · {sale.metodo_pago || 'POS'}
-                                            </p>
+                                {/* Pre-cotización capturada por Bot */}
+                                {hasPreQuote && (
+                                    <div className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                                <ClipboardList className="size-4" />
+                                                Pre-cotización capturada
+                                            </span>
+                                            <Badge
+                                                variant="outline"
+                                                className="border-amber-500/40 text-[10px]"
+                                            >
+                                                Bot
+                                            </Badge>
                                         </div>
-                                        <div className="text-right shrink-0">
-                                            <span className="font-semibold">${sale.total.toFixed(2)}</span>
-                                            {sale.es_credito && sale.saldo_credito > 0 && (
-                                                <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                                                    Debe ${sale.saldo_credito.toFixed(2)}
+                                        <div className="space-y-1 text-xs">
+                                            {Boolean(contact.custom_fields?.cotizacion_dispositivo) && (
+                                                <p>
+                                                    <span className="font-medium text-muted-foreground">
+                                                        Equipo:{' '}
+                                                    </span>
+                                                    <span className="font-medium text-foreground">
+                                                        {String(
+                                                            contact.custom_fields
+                                                                ?.cotizacion_dispositivo,
+                                                        )}
+                                                    </span>
+                                                </p>
+                                            )}
+                                            {Boolean(contact.custom_fields?.cotizacion_falla) && (
+                                                <p>
+                                                    <span className="font-medium text-muted-foreground">
+                                                        Falla:{' '}
+                                                    </span>
+                                                    <span className="text-foreground">
+                                                        {String(
+                                                            contact.custom_fields?.cotizacion_falla,
+                                                        )}
+                                                    </span>
                                                 </p>
                                             )}
                                         </div>
+                                        <Button
+                                            asChild
+                                            size="sm"
+                                            className="h-8 w-full gap-1.5 bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700"
+                                        >
+                                            <Link href={createOrderHref}>
+                                                <Wrench className="size-3.5" />
+                                                Crear Orden con estos datos
+                                            </Link>
+                                        </Button>
                                     </div>
-                                ))}
-                            </div>
+                                )}
+
+                                {/* Órdenes de Reparación */}
+                                <div className="space-y-2.5">
+                                    <div className="flex items-center justify-between">
+                                        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                                            Órdenes de Reparación
+                                        </h4>
+                                        <span className="text-xs text-muted-foreground tabular-nums">
+                                            {fixSaleContext?.ordenes_reparacion?.length ?? 0}
+                                        </span>
+                                    </div>
+
+                                    {fixSaleContext?.ordenes_reparacion?.length ? (
+                                        <div className="space-y-2.5">
+                                            {fixSaleContext.ordenes_reparacion.map((orden) => (
+                                                <div
+                                                    key={orden.id}
+                                                    className="space-y-2 rounded-xl border bg-background p-3 transition-colors hover:border-foreground/20"
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <Link
+                                                            href={orden.url}
+                                                            className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                                                        >
+                                                            #{orden.numero_orden}
+                                                            <ExternalLink className="size-3" />
+                                                        </Link>
+                                                        <span className="text-xs font-semibold tabular-nums">
+                                                            ${orden.costo_estimado.toFixed(2)}
+                                                        </span>
+                                                    </div>
+
+                                                    <p className="truncate text-xs text-foreground/90">
+                                                        {orden.dispositivo || 'Equipo en taller'}
+                                                    </p>
+
+                                                    {orden.saldo_restante > 0 && (
+                                                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                                            Saldo pendiente: $
+                                                            {orden.saldo_restante.toFixed(2)}
+                                                        </p>
+                                                    )}
+
+                                                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                                                        <Badge
+                                                            variant="secondary"
+                                                            className="text-[10px]"
+                                                        >
+                                                            {orden.estado_label}
+                                                        </Badge>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            className="h-7 gap-1 px-2 text-[11px] text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+                                                            onClick={() =>
+                                                                handleSendTracking(orden)
+                                                            }
+                                                        >
+                                                            <Send className="size-3" />
+                                                            Enviar tracking
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <div className="rounded-xl border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
+                                            Sin órdenes de reparación vinculadas.
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Ventas POS Recientes */}
+                                {Boolean(fixSaleContext?.ventas_recientes?.length) && (
+                                    <div className="space-y-2.5 pt-1">
+                                        <div className="flex items-center justify-between">
+                                            <h4 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                                                <ShoppingBag className="size-3.5" />
+                                                Ventas POS Recientes
+                                            </h4>
+                                            <span className="text-xs text-muted-foreground tabular-nums">
+                                                {fixSaleContext?.ventas_recientes.length}
+                                            </span>
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            {fixSaleContext?.ventas_recientes.map((sale) => (
+                                                <div
+                                                    key={sale.id}
+                                                    className="flex items-center justify-between gap-2 rounded-xl border bg-background px-3 py-2.5 text-xs"
+                                                >
+                                                    <div className="min-w-0 space-y-0.5">
+                                                        <p className="truncate font-semibold">
+                                                            {sale.codigo_ticket}
+                                                        </p>
+                                                        <p className="text-[11px] text-muted-foreground">
+                                                            {sale.fecha || ''} ·{' '}
+                                                            {sale.metodo_pago || 'POS'}
+                                                        </p>
+                                                    </div>
+                                                    <div className="shrink-0 text-right">
+                                                        <p className="font-semibold tabular-nums">
+                                                            ${sale.total.toFixed(2)}
+                                                        </p>
+                                                        {sale.es_credito &&
+                                                            sale.saldo_credito > 0 && (
+                                                                <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                                                                    Debe $
+                                                                    {sale.saldo_credito.toFixed(2)}
+                                                                </p>
+                                                            )}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </>
                         )}
-                    </>
-                )}
-            </div>
-
-            {/* Ficha CRM editable */}
-            <form onSubmit={handleSave} className="p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        Ficha del Contacto
-                    </h3>
-                    <Button type="submit" size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={saving}>
-                        <Save className="size-3" />
-                        Guardar
-                    </Button>
-                </div>
-
-                <div className="space-y-1">
-                    <Label className="text-[11px]">Teléfono</Label>
-                    <Input value={contact.phone} disabled className="h-7 text-xs bg-muted" />
-                </div>
-
-                <div className="space-y-1">
-                    <Label className="text-[11px]">Nombre</Label>
-                    <Input
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Nombre del contacto"
-                        className="h-7 text-xs"
-                    />
-                </div>
-
-                <div className="space-y-1">
-                    <Label className="text-[11px]">Correo</Label>
-                    <Input
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="cliente@correo.com"
-                        className="h-7 text-xs"
-                    />
-                </div>
-
-                <div className="space-y-1">
-                    <Label className="text-[11px]">Referencia Externa (external_ref)</Label>
-                    <Input
-                        value={externalRef}
-                        onChange={(e) => setExternalRef(e.target.value)}
-                        placeholder="ID externo / sistema"
-                        className="h-7 text-xs"
-                    />
-                </div>
-
-                <div className="space-y-1">
-                    <Label className="text-[11px]">Notas CRM</Label>
-                    <Textarea
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        rows={2}
-                        placeholder="Preferencias o contexto del cliente..."
-                        className="text-xs resize-none"
-                    />
-                </div>
-            </form>
-
-            {/* Gestión rápida de Etiquetas */}
-            <div className="p-3.5 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Etiquetas ({tags.length})
-                </h3>
-                <div className="flex flex-wrap gap-1">
-                    {tags.map((t) => (
-                        <span
-                            key={t.id}
-                            className="rounded px-2 py-0.5 text-[11px] font-medium text-white"
-                            style={{ backgroundColor: t.color }}
-                        >
-                            {t.name}
-                        </span>
-                    ))}
-                </div>
-                <form onSubmit={handleAddTag} className="flex items-center gap-1.5">
-                    <Input
-                        value={newTagName}
-                        onChange={(e) => setNewTagName(e.target.value)}
-                        placeholder="Nueva etiqueta"
-                        className="h-7 text-xs flex-1"
-                    />
-                    <input
-                        type="color"
-                        value={newTagColor}
-                        onChange={(e) => setNewTagColor(e.target.value)}
-                        className="h-7 w-8 rounded border p-0.5 cursor-pointer"
-                    />
-                    <Button type="submit" size="sm" variant="outline" className="h-7 px-2">
-                        <Plus className="size-3.5" />
-                    </Button>
-                </form>
-            </div>
-
-            {/* Respuestas Rápidas */}
-            <div className="p-3.5 space-y-2">
-                <div className="flex items-center gap-1.5">
-                    <Zap className="size-3.5 text-amber-500" />
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        Respuestas Rápidas (/)
-                    </h3>
-                </div>
-                <div className="space-y-1 max-h-36 overflow-y-auto">
-                    {quickReplies.map((qr) => (
-                        <div
-                            key={qr.id}
-                            className="flex items-center justify-between gap-2 rounded border px-2 py-1 text-[11px]"
-                        >
-                            <div className="min-w-0">
-                                <span className="font-semibold text-primary">{qr.shortcut}</span> · {qr.title}
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => onDeleteQuickReply(qr.id)}
-                                className="text-muted-foreground hover:text-destructive text-[10px]"
-                            >
-                                Eliminar
-                            </button>
-                        </div>
-                    ))}
-                </div>
-                <form onSubmit={handleAddQuickReply} className="space-y-1.5 pt-1">
-                    <div className="grid grid-cols-2 gap-1.5">
-                        <Input
-                            value={qrShortcut}
-                            onChange={(e) => setQrShortcut(e.target.value)}
-                            placeholder="/horario"
-                            className="h-7 text-xs"
-                        />
-                        <Input
-                            value={qrTitle}
-                            onChange={(e) => setQrTitle(e.target.value)}
-                            placeholder="Título"
-                            className="h-7 text-xs"
-                        />
                     </div>
-                    <Textarea
-                        value={qrBody}
-                        onChange={(e) => setQrBody(e.target.value)}
-                        rows={2}
-                        placeholder="Hola {{nombre}}, en {{empresa}} te atendemos..."
-                        className="text-xs resize-none"
-                    />
-                    <Button type="submit" size="sm" variant="outline" className="h-7 w-full text-xs">
-                        Guardar respuesta rápida
-                    </Button>
-                </form>
+                )}
+
+                {/* TAB 2: FICHA CRM */}
+                {activeTab === 'profile' && (
+                    <form onSubmit={handleSave} className="space-y-4">
+                        <div className="space-y-1.5">
+                            <Label className="text-xs font-medium">Teléfono WhatsApp</Label>
+                            <Input
+                                value={formatPhoneDisplay(contact.phone)}
+                                disabled
+                                className="h-9 bg-muted/60 font-mono text-xs"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label className="text-xs font-medium">Nombre completo</Label>
+                            <Input
+                                value={name}
+                                onChange={(e) => setName(e.target.value)}
+                                placeholder="Nombre del cliente"
+                                className="h-9 text-sm"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label className="text-xs font-medium">Correo electrónico</Label>
+                            <Input
+                                type="email"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="cliente@correo.com"
+                                className="h-9 text-sm"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label className="text-xs font-medium">Referencia externa</Label>
+                            <Input
+                                value={externalRef}
+                                onChange={(e) => setExternalRef(e.target.value)}
+                                placeholder="ID en otro sistema (opcional)"
+                                className="h-9 text-sm"
+                            />
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <Label className="text-xs font-medium">Notas internas CRM</Label>
+                            <Textarea
+                                value={notes}
+                                onChange={(e) => setNotes(e.target.value)}
+                                rows={4}
+                                placeholder="Preferencias, historial o contexto importante del cliente..."
+                                className="resize-none text-sm"
+                            />
+                        </div>
+
+                        <Button
+                            type="submit"
+                            className="h-9 w-full gap-1.5 text-xs font-medium"
+                            disabled={saving || !isProfileDirty}
+                        >
+                            {saving ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                                <Save className="size-3.5" />
+                            )}
+                            {saving ? 'Guardando...' : 'Guardar cambios'}
+                        </Button>
+                    </form>
+                )}
+
+                {/* TAB 3: HERRAMIENTAS (ETIQUETAS Y RESPUESTAS RÁPIDAS) */}
+                {activeTab === 'tools' && (
+                    <div className="space-y-6">
+                        {/* Etiquetas */}
+                        <section className="space-y-3">
+                            <div className="flex items-center justify-between">
+                                <h4 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                                    <TagIcon className="size-3.5" />
+                                    Etiquetas ({tags.length})
+                                </h4>
+                            </div>
+
+                            {tags.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {tags.map((t) => (
+                                        <span
+                                            key={t.id}
+                                            className="inline-flex items-center gap-1.5 rounded-full border bg-background px-2.5 py-1 text-xs font-medium"
+                                        >
+                                            <span
+                                                className="size-2 rounded-full"
+                                                style={{ backgroundColor: t.color }}
+                                            />
+                                            <span>{t.name}</span>
+                                            {onDeleteTag && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onDeleteTag(t.id)}
+                                                    className="ml-0.5 text-muted-foreground hover:text-destructive"
+                                                    title={`Eliminar etiqueta ${t.name}`}
+                                                >
+                                                    <X className="size-3" />
+                                                </button>
+                                            )}
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-muted-foreground">
+                                    Aún no hay etiquetas creadas.
+                                </p>
+                            )}
+
+                            <form
+                                onSubmit={handleAddTag}
+                                className="space-y-3 rounded-xl border bg-background p-3.5"
+                            >
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs">Nueva etiqueta</Label>
+                                    <Input
+                                        value={newTagName}
+                                        onChange={(e) => setNewTagName(e.target.value)}
+                                        placeholder="Ej. VIP, Garantía, Urgente"
+                                        className="h-9 text-xs"
+                                    />
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs text-muted-foreground">Color</Label>
+                                    <div className="flex items-center gap-1.5">
+                                        {TAG_SWATCHES.map((swatch) => (
+                                            <button
+                                                key={swatch}
+                                                type="button"
+                                                onClick={() => setNewTagColor(swatch)}
+                                                className={cn(
+                                                    'size-6 rounded-full transition-transform',
+                                                    newTagColor === swatch &&
+                                                        'scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background',
+                                                )}
+                                                style={{ backgroundColor: swatch }}
+                                                aria-label={`Color ${swatch}`}
+                                            />
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-8 w-full gap-1.5 text-xs"
+                                    disabled={creatingTag || !newTagName.trim()}
+                                >
+                                    {creatingTag ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Plus className="size-3.5" />
+                                    )}
+                                    Crear etiqueta
+                                </Button>
+                            </form>
+                        </section>
+
+                        {/* Respuestas Rápidas */}
+                        <section className="space-y-3 border-t pt-5">
+                            <div className="flex items-center justify-between">
+                                <h4 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                                    <Zap className="size-3.5 text-amber-500" />
+                                    Respuestas Rápidas ({quickReplies.length})
+                                </h4>
+                            </div>
+
+                            {quickReplies.length > 0 && (
+                                <div className="space-y-2">
+                                    {quickReplies.map((qr) => (
+                                        <div
+                                            key={qr.id}
+                                            className="flex items-start justify-between gap-2 rounded-xl border bg-background p-2.5 text-xs"
+                                        >
+                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                                                        {qr.shortcut}
+                                                    </span>
+                                                    <span className="truncate font-medium">
+                                                        {qr.title}
+                                                    </span>
+                                                </div>
+                                                <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                                                    {qr.body}
+                                                </p>
+                                            </div>
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                <Button
+                                                    type="button"
+                                                    size="icon"
+                                                    variant="ghost"
+                                                    className="size-7 text-emerald-600 dark:text-emerald-400"
+                                                    title="Insertar en el chat"
+                                                    onClick={() => onInsertDraft(qr.body)}
+                                                >
+                                                    <CornerDownLeft className="size-3.5" />
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    size="icon"
+                                                    variant="ghost"
+                                                    className="size-7 text-muted-foreground hover:text-destructive"
+                                                    title="Eliminar respuesta rápida"
+                                                    onClick={() => onDeleteQuickReply(qr.id)}
+                                                >
+                                                    <Trash2 className="size-3.5" />
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+
+                            <form
+                                onSubmit={handleAddQuickReply}
+                                className="space-y-3 rounded-xl border bg-background p-3.5"
+                            >
+                                <p className="text-xs font-semibold">Nueva respuesta rápida</p>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div className="space-y-1">
+                                        <Label className="text-[11px]">Atajo</Label>
+                                        <Input
+                                            value={qrShortcut}
+                                            onChange={(e) => setQrShortcut(e.target.value)}
+                                            placeholder="/horario"
+                                            className="h-9 text-xs"
+                                        />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label className="text-[11px]">Título</Label>
+                                        <Input
+                                            value={qrTitle}
+                                            onChange={(e) => setQrTitle(e.target.value)}
+                                            placeholder="Horario tienda"
+                                            className="h-9 text-xs"
+                                        />
+                                    </div>
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-[11px]">Mensaje</Label>
+                                    <Textarea
+                                        value={qrBody}
+                                        onChange={(e) => setQrBody(e.target.value)}
+                                        rows={3}
+                                        placeholder="Hola {{nombre}}, en {{empresa}} te atendemos de..."
+                                        className="resize-none text-xs"
+                                    />
+                                </div>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-8 w-full gap-1.5 text-xs"
+                                    disabled={
+                                        creatingQr ||
+                                        !qrShortcut.trim() ||
+                                        !qrTitle.trim() ||
+                                        !qrBody.trim()
+                                    }
+                                >
+                                    {creatingQr ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Plus className="size-3.5" />
+                                    )}
+                                    Guardar respuesta rápida
+                                </Button>
+                            </form>
+                        </section>
+                    </div>
+                )}
             </div>
         </div>
     );

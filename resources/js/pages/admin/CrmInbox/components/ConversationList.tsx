@@ -1,8 +1,20 @@
-import { MessageSquarePlus, Search } from 'lucide-react';
+import {
+    Inbox,
+    MessageSquarePlus,
+    Search,
+    SlidersHorizontal,
+    User,
+    X,
+} from 'lucide-react';
 import React from 'react';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from '@/components/ui/popover';
 import {
     Select,
     SelectContent,
@@ -18,6 +30,14 @@ import type {
     CrmSucursal,
     CrmTag,
 } from '../types';
+import {
+    formatPhoneDisplay,
+    formatShortTime,
+    getAvatarClasses,
+    getFirstName,
+    getInitials,
+    stripWhatsAppMarkdown,
+} from '../utils';
 
 interface ConversationListProps {
     conversations: CrmConversation[];
@@ -36,22 +56,6 @@ interface ConversationListProps {
     sucursales: CrmSucursal[];
     loading: boolean;
     onOpenNewChat: () => void;
-}
-
-function formatShortTime(iso: string | null): string {
-    if (!iso) return '';
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return '';
-    const now = new Date();
-    const isToday =
-        date.getDate() === now.getDate() &&
-        date.getMonth() === now.getMonth() &&
-        date.getFullYear() === now.getFullYear();
-
-    if (isToday) {
-        return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-    return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
 }
 
 export default function ConversationList({
@@ -79,147 +83,377 @@ export default function ConversationList({
         { key: 'resolved', label: 'Resueltos', count: counts.resolved },
     ];
 
+    const activeFiltersCount = (tagId ? 1 : 0) + (sucursalId ? 1 : 0);
+    const activeTag = tags.find((t) => String(t.id) === tagId);
+    const activeSucursal = sucursales.find((s) => String(s.id) === sucursalId);
+
+    const clearFilters = () => {
+        onTagIdChange('');
+        onSucursalIdChange('');
+    };
+
     return (
-        <div className="flex h-full flex-col border-r bg-card">
-            <div className="border-b p-3 space-y-2.5">
+        <div className="flex h-full flex-col bg-card">
+            {/* Cabecera y búsqueda */}
+            <div className="space-y-3 p-3.5 pb-2.5">
                 <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <h2 className="text-sm font-semibold">Conversaciones</h2>
+                    <div className="flex min-w-0 items-center gap-2">
+                        <h2 className="text-sm font-semibold tracking-tight">Conversaciones</h2>
                         {counts.unread_total > 0 && (
-                            <Badge className="bg-emerald-500 text-white hover:bg-emerald-600 text-[11px] px-1.5 py-0">
-                                {counts.unread_total} sin leer
-                            </Badge>
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold text-white tabular-nums">
+                                {counts.unread_total > 99 ? '99+' : counts.unread_total}
+                            </span>
                         )}
                     </div>
-                    <Button size="sm" variant="default" className="h-8 gap-1.5 text-xs" onClick={onOpenNewChat}>
+
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 px-2.5 text-xs font-medium"
+                        onClick={onOpenNewChat}
+                    >
                         <MessageSquarePlus className="size-3.5" />
-                        Nuevo chat
+                        Nuevo
                     </Button>
                 </div>
 
-                <div className="relative">
-                    <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                        value={search}
-                        onChange={(e) => onSearchChange(e.target.value)}
-                        placeholder="Buscar nombre, teléfono o mensaje..."
-                        className="h-8 pl-8 text-xs"
-                    />
+                {/* Buscador + Botón de Filtros en Popover */}
+                <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                            value={search}
+                            onChange={(e) => onSearchChange(e.target.value)}
+                            placeholder="Buscar nombre, teléfono o texto..."
+                            className="h-9 pr-8 pl-8.5 text-xs"
+                        />
+                        {search && (
+                            <button
+                                type="button"
+                                onClick={() => onSearchChange('')}
+                                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                                aria-label="Limpiar búsqueda"
+                            >
+                                <X className="size-3.5" />
+                            </button>
+                        )}
+                    </div>
+
+                    <Popover>
+                        <PopoverTrigger asChild>
+                            <Button
+                                type="button"
+                                variant={activeFiltersCount > 0 ? 'secondary' : 'outline'}
+                                size="icon"
+                                className={cn(
+                                    'relative h-9 w-9 shrink-0',
+                                    activeFiltersCount > 0 && 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+                                )}
+                                title="Filtrar por etiqueta o sucursal"
+                            >
+                                <SlidersHorizontal className="size-4" />
+                                {activeFiltersCount > 0 && (
+                                    <span className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-emerald-500 text-[10px] font-bold text-white">
+                                        {activeFiltersCount}
+                                    </span>
+                                )}
+                            </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="end" className="w-72 space-y-4 p-4">
+                            <div className="flex items-center justify-between">
+                                <p className="text-xs font-semibold">Filtrar conversaciones</p>
+                                {activeFiltersCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={clearFilters}
+                                        className="text-[11px] font-medium text-primary hover:underline"
+                                    >
+                                        Limpiar todo
+                                    </button>
+                                )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <Label className="text-xs text-muted-foreground">Etiqueta</Label>
+                                <Select value={tagId || 'all'} onValueChange={(v) => onTagIdChange(v === 'all' ? '' : v)}>
+                                    <SelectTrigger className="h-9 text-xs">
+                                        <SelectValue placeholder="Todas las etiquetas" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="all">Todas las etiquetas</SelectItem>
+                                        {tags.map((tag) => (
+                                            <SelectItem key={tag.id} value={String(tag.id)}>
+                                                <span className="flex items-center gap-2">
+                                                    <span
+                                                        className="size-2 rounded-full"
+                                                        style={{ backgroundColor: tag.color || '#3b82f6' }}
+                                                    />
+                                                    {tag.name}
+                                                </span>
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <Label className="text-xs text-muted-foreground">Sucursal</Label>
+                                <Select
+                                    value={sucursalId || 'all'}
+                                    onValueChange={(v) => onSucursalIdChange(v === 'all' ? '' : v)}
+                                >
+                                    <SelectTrigger className="h-9 text-xs">
+                                        <SelectValue placeholder="Todas las sucursales" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="all">Todas las sucursales</SelectItem>
+                                        {sucursales.map((suc) => (
+                                            <SelectItem key={suc.id} value={String(suc.id)}>
+                                                {suc.nombre}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </PopoverContent>
+                    </Popover>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-                    {tabs.map((t) => (
+                {/* Chips de filtros activos */}
+                {activeFiltersCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {activeTag && (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted/60 px-2 py-0.5 text-[11px] font-medium">
+                                <span
+                                    className="size-2 rounded-full"
+                                    style={{ backgroundColor: activeTag.color || '#3b82f6' }}
+                                />
+                                {activeTag.name}
+                                <button
+                                    type="button"
+                                    onClick={() => onTagIdChange('')}
+                                    className="text-muted-foreground hover:text-foreground"
+                                    aria-label="Quitar filtro de etiqueta"
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </span>
+                        )}
+                        {activeSucursal && (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted/60 px-2 py-0.5 text-[11px] font-medium">
+                                {activeSucursal.nombre}
+                                <button
+                                    type="button"
+                                    onClick={() => onSucursalIdChange('')}
+                                    className="text-muted-foreground hover:text-foreground"
+                                    aria-label="Quitar filtro de sucursal"
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </span>
+                        )}
+                    </div>
+                )}
+            </div>
+
+            {/* Pestañas en UNA SOLA FILA limpia */}
+            <div className="flex items-center gap-0.5 overflow-x-auto border-b px-2.5">
+                {tabs.map((t) => {
+                    const isActive = tab === t.key;
+
+                    return (
                         <button
                             key={t.key}
                             type="button"
                             onClick={() => onTabChange(t.key)}
                             className={cn(
-                                'flex items-center justify-between gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                                tab === t.key
-                                    ? 'bg-background text-foreground shadow-sm'
-                                    : 'text-muted-foreground hover:text-foreground',
+                                'relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-2.5 text-xs whitespace-nowrap transition-colors',
+                                isActive
+                                    ? 'border-emerald-500 font-semibold text-foreground'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground',
                             )}
                         >
                             <span>{t.label}</span>
-                            <span className="rounded-full bg-muted-foreground/15 px-1.5 py-0 text-[10px]">
+                            <span
+                                className={cn(
+                                    'rounded-full px-1.5 py-0 text-[10px] tabular-nums',
+                                    isActive
+                                        ? 'bg-emerald-500/15 font-semibold text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-muted text-muted-foreground',
+                                )}
+                            >
                                 {t.count}
                             </span>
                         </button>
-                    ))}
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                    <Select value={tagId || 'all'} onValueChange={(v) => onTagIdChange(v === 'all' ? '' : v)}>
-                        <SelectTrigger className="h-7 text-[11px]">
-                            <SelectValue placeholder="Etiqueta" />
-                        </SelectTrigger>
-                        <SelectContent>
-                            <SelectItem value="all">Todas etiquetas</SelectItem>
-                            {tags.map((tag) => (
-                                <SelectItem key={tag.id} value={String(tag.id)}>
-                                    {tag.name}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-
-                    <Select value={sucursalId || 'all'} onValueChange={(v) => onSucursalIdChange(v === 'all' ? '' : v)}>
-                        <SelectTrigger className="h-7 text-[11px]">
-                            <SelectValue placeholder="Sucursal" />
-                        </SelectTrigger>
-                        <SelectContent>
-                            <SelectItem value="all">Todas sucursales</SelectItem>
-                            {sucursales.map((suc) => (
-                                <SelectItem key={suc.id} value={String(suc.id)}>
-                                    {suc.nombre}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                </div>
+                    );
+                })}
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y">
+            {/* Lista de conversaciones */}
+            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/50">
                 {loading && conversations.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-muted-foreground">
-                        Cargando conversaciones...
+                    <div className="space-y-3 p-3.5">
+                        {Array.from({ length: 6 }).map((_, idx) => (
+                            <div key={idx} className="flex items-center gap-3 py-1">
+                                <div className="size-10 shrink-0 animate-pulse rounded-full bg-muted" />
+                                <div className="flex-1 space-y-2">
+                                    <div className="flex justify-between gap-4">
+                                        <div className="h-3.5 w-28 animate-pulse rounded bg-muted" />
+                                        <div className="h-3 w-10 animate-pulse rounded bg-muted" />
+                                    </div>
+                                    <div className="h-3 w-44 animate-pulse rounded bg-muted/80" />
+                                </div>
+                            </div>
+                        ))}
                     </div>
                 ) : conversations.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-muted-foreground">
-                        No hay conversaciones en esta vista.
+                    <div className="flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center">
+                        <div className="flex size-11 items-center justify-center rounded-full bg-muted/70 text-muted-foreground">
+                            <Inbox className="size-5" />
+                        </div>
+                        <div className="space-y-1">
+                            <p className="text-sm font-medium text-foreground">Sin conversaciones</p>
+                            <p className="text-xs text-muted-foreground">
+                                {search || activeFiltersCount > 0
+                                    ? 'No hay chats que coincidan con tu búsqueda o filtros.'
+                                    : 'Aún no hay conversaciones en esta bandeja.'}
+                            </p>
+                        </div>
+                        {(search || activeFiltersCount > 0) && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="mt-1 h-8 text-xs"
+                                onClick={() => {
+                                    onSearchChange('');
+                                    clearFilters();
+                                }}
+                            >
+                                Limpiar filtros
+                            </Button>
+                        )}
                     </div>
                 ) : (
                     conversations.map((conv) => {
                         const isSelected = conv.id === selectedId;
-                        const contactTitle = conv.contact?.name || conv.contact?.phone || 'Sin nombre';
+                        const contactTitle = conv.contact?.name || formatPhoneDisplay(conv.contact?.phone) || 'Sin nombre';
+                        const rawPreview = conv.last_message_preview || '';
+                        const cleanPreview =
+                            rawPreview && rawPreview !== '[Mensaje]'
+                                ? stripWhatsAppMarkdown(rawPreview)
+                                : formatPhoneDisplay(conv.contact?.phone);
+                        const avatarSeed = String(conv.contact?.phone || conv.contact?.name || conv.id);
+                        const hasMeta = Boolean(conv.bot_paused || conv.assigned_user || conv.tags?.length);
+
                         return (
                             <button
                                 key={conv.id}
                                 type="button"
                                 onClick={() => onSelect(conv)}
                                 className={cn(
-                                    'w-full text-left px-3 py-2.5 transition-colors hover:bg-muted/50 flex flex-col gap-1',
-                                    isSelected && 'bg-primary/10 hover:bg-primary/10 border-l-2 border-l-primary',
+                                    'relative flex w-full items-start gap-3 px-3.5 py-3 text-left transition-colors hover:bg-muted/45',
+                                    isSelected && 'bg-emerald-500/[0.08] hover:bg-emerald-500/[0.08]',
                                 )}
                             >
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-sm font-medium truncate">{contactTitle}</span>
-                                    <span className="text-[11px] text-muted-foreground shrink-0">
-                                        {formatShortTime(conv.last_message_at)}
-                                    </span>
-                                </div>
+                                {isSelected && (
+                                    <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-emerald-500" />
+                                )}
 
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs text-muted-foreground truncate">
-                                        {conv.last_message_preview || conv.contact?.phone}
-                                    </span>
-                                    {conv.unread_count > 0 && (
-                                        <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold text-white shrink-0">
-                                            {conv.unread_count}
-                                        </span>
-                                    )}
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {/* Avatar circular */}
+                                <div className="relative shrink-0 pt-0.5">
+                                    <div
+                                        className={cn(
+                                            'flex size-10 items-center justify-center rounded-full text-xs font-semibold ring-1',
+                                            getAvatarClasses(avatarSeed),
+                                        )}
+                                    >
+                                        {getInitials(conv.contact?.name, conv.contact?.phone)}
+                                    </div>
                                     {conv.bot_paused && (
-                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                                            Asesor
-                                        </span>
-                                    )}
-                                    {conv.assigned_user && (
-                                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                            {conv.assigned_user.name}
-                                        </span>
-                                    )}
-                                    {conv.tags?.slice(0, 3).map((tag) => (
                                         <span
-                                            key={tag.id}
-                                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
-                                            style={{ backgroundColor: tag.color || '#3b82f6' }}
+                                            className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full bg-amber-500 ring-2 ring-card"
+                                            title="Requiere atención humana (bot pausado)"
+                                        />
+                                    )}
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span
+                                            className={cn(
+                                                'truncate text-sm',
+                                                conv.unread_count > 0 ? 'font-semibold text-foreground' : 'font-medium text-foreground/95',
+                                            )}
                                         >
-                                            {tag.name}
+                                            {contactTitle}
                                         </span>
-                                    ))}
+                                        <span
+                                            className={cn(
+                                                'shrink-0 text-[11px] tabular-nums',
+                                                conv.unread_count > 0
+                                                    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-muted-foreground',
+                                            )}
+                                        >
+                                            {formatShortTime(conv.last_message_at)}
+                                        </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-2">
+                                        <p
+                                            className={cn(
+                                                'truncate text-xs',
+                                                conv.unread_count > 0
+                                                    ? 'font-medium text-foreground/90'
+                                                    : 'text-muted-foreground',
+                                            )}
+                                        >
+                                            {cleanPreview || 'Sin mensajes'}
+                                        </p>
+                                        {conv.unread_count > 0 && (
+                                            <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold text-white tabular-nums">
+                                                {conv.unread_count}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    {hasMeta && (
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                            {conv.bot_paused && (
+                                                <span className="inline-flex items-center rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                                                    Asesor
+                                                </span>
+                                            )}
+                                            {conv.assigned_user && (
+                                                <span
+                                                    className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                                    title={conv.assigned_user.name}
+                                                >
+                                                    <User className="size-2.5 shrink-0" />
+                                                    {getFirstName(conv.assigned_user.name)}
+                                                </span>
+                                            )}
+                                            {conv.tags?.slice(0, 2).map((tag) => (
+                                                <span
+                                                    key={tag.id}
+                                                    className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85"
+                                                >
+                                                    <span
+                                                        className="size-1.5 shrink-0 rounded-full"
+                                                        style={{ backgroundColor: tag.color || '#3b82f6' }}
+                                                    />
+                                                    <span className="max-w-[90px] truncate">{tag.name}</span>
+                                                </span>
+                                            ))}
+                                            {(conv.tags?.length ?? 0) > 2 && (
+                                                <span className="text-[10px] text-muted-foreground">
+                                                    +{(conv.tags?.length ?? 0) - 2}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </button>
                         );
