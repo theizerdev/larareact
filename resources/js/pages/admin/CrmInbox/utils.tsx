@@ -1,4 +1,5 @@
 import React from 'react';
+import type { CrmConversation, CrmSlaConfig } from './types';
 
 const AVATAR_PALETTE = [
     'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-emerald-500/25',
@@ -228,4 +229,168 @@ export function renderWhatsAppFormattedText(text: string): React.ReactNode {
             </React.Fragment>
         );
     });
+}
+
+export function playNotificationSound(): void {
+    if (typeof window === 'undefined') {
+        return;
+    }
+
+    try {
+        const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+        if (!AudioCtx) {
+            return;
+        }
+
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+
+        const playTone = (freq: number, startOffset: number, duration: number) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + startOffset);
+
+            gain.gain.setValueAtTime(0.0001, now + startOffset);
+            gain.gain.exponentialRampToValueAtTime(0.075, now + startOffset + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            osc.start(now + startOffset);
+            osc.stop(now + startOffset + duration + 0.02);
+        };
+
+        playTone(880, 0, 0.14);
+        playTone(1174.66, 0.09, 0.18);
+
+        window.setTimeout(() => {
+            ctx.close().catch(() => {});
+        }, 450);
+    } catch {
+        // El navegador puede bloquear AudioContext antes de una interacción del usuario
+    }
+}
+
+export function showDesktopNotification(
+    title: string,
+    body: string,
+    onClick?: () => void,
+): void {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+        return;
+    }
+
+    if (Notification.permission !== 'granted') {
+        return;
+    }
+
+    try {
+        const notification = new Notification(title, {
+            body: body.slice(0, 140),
+            tag: 'fixsale-crm-inbox',
+        });
+
+        notification.onclick = () => {
+            window.focus();
+            onClick?.();
+            notification.close();
+        };
+    } catch {
+        // Ignorar si el navegador restringe notificaciones en este contexto
+    }
+}
+
+export interface SlaState {
+    level: 'ok' | 'warning' | 'critical';
+    minutes: number;
+}
+
+export function getSlaState(
+    conv: CrmConversation,
+    slaConfig: CrmSlaConfig,
+    nowMs: number,
+): SlaState {
+    if (conv.status === 'resolved' || !conv.last_customer_message_at) {
+        return { level: 'ok', minutes: 0 };
+    }
+
+    const custMs = new Date(conv.last_customer_message_at).getTime();
+
+    if (Number.isNaN(custMs)) {
+        return { level: 'ok', minutes: 0 };
+    }
+
+    if (conv.last_agent_reply_at) {
+        const agentMs = new Date(conv.last_agent_reply_at).getTime();
+
+        if (!Number.isNaN(agentMs) && agentMs >= custMs) {
+            return { level: 'ok', minutes: 0 };
+        }
+    }
+
+    const minutes = Math.max(0, Math.floor((nowMs - custMs) / 60000));
+    const warningMin = Math.max(1, slaConfig.warning_minutes || 10);
+    const criticalMin = Math.max(warningMin + 1, slaConfig.critical_minutes || 30);
+
+    if (minutes >= criticalMin) {
+        return { level: 'critical', minutes };
+    }
+
+    if (minutes >= warningMin) {
+        return { level: 'warning', minutes };
+    }
+
+    return { level: 'ok', minutes };
+}
+
+export function formatMinutesShort(minutes: number): string {
+    const safe = Math.max(0, Math.floor(minutes));
+
+    if (safe < 60) {
+        return `${safe}m`;
+    }
+
+    if (safe < 1440) {
+        const hours = Math.floor(safe / 60);
+        const remMins = safe % 60;
+
+        return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+    }
+
+    const days = Math.floor(safe / 1440);
+    const remHours = Math.floor((safe % 1440) / 60);
+
+    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export function formatScheduledDateTime(iso: string): string {
+    const date = new Date(iso);
+
+    if (Number.isNaN(date.getTime())) {
+        return '';
+    }
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const diffDays = Math.round((startOfDate - startOfToday) / 86400000);
+    const timePart = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    if (diffDays === 0) {
+        return `Hoy ${timePart}`;
+    }
+
+    if (diffDays === 1) {
+        return `Mañana ${timePart}`;
+    }
+
+    const datePart = date.toLocaleDateString('es', { day: 'numeric', month: 'short' });
+
+    return `${datePart}, ${timePart}`;
 }

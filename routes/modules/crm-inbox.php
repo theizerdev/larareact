@@ -12,6 +12,8 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::get('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'messages'])->name('conversations.messages');
         Route::post('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'sendMessage'])->name('conversations.send');
         Route::post('/api/conversations/{conversation}/send-document', [CrmInboxController::class, 'sendDocument'])->name('conversations.send-document');
+        Route::post('/api/conversations/{conversation}/scheduled-messages', [CrmInboxController::class, 'storeScheduledMessage'])->name('conversations.scheduled.store');
+        Route::delete('/api/scheduled-messages/{scheduledMessage}', [CrmInboxController::class, 'cancelScheduledMessage'])->name('scheduled.cancel');
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');

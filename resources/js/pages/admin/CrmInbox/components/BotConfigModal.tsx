@@ -20,6 +20,7 @@ import {
     Sparkles,
     Star,
     Trash2,
+    Users,
     X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -53,6 +54,7 @@ import type {
     CrmBotSettingRecord,
     CrmBotSimulationResult,
     CrmCsatSummary,
+    CrmSlaConfig,
     CrmSucursal,
     CrmTag,
 } from '../types';
@@ -65,9 +67,10 @@ interface BotConfigModalProps {
     agents: CrmAgent[];
     csrfToken: string;
     onBotStatusChanged: (enabled: boolean) => void;
+    onSlaConfigChanged?: (sla: CrmSlaConfig) => void;
 }
 
-type SectionKey = 'general' | 'menu' | 'hours' | 'handoff' | 'followups' | 'rules' | 'simulator';
+type SectionKey = 'general' | 'menu' | 'hours' | 'handoff' | 'followups' | 'team' | 'rules' | 'simulator';
 
 const ACTION_META: Record<BotActionType, { label: string; hint: string }> = {
     reply: { label: 'Responder texto fijo', hint: 'Envía exactamente el texto que escribas abajo.' },
@@ -246,10 +249,12 @@ merged.push(p);
 export default function BotConfigModal({
     open,
     onOpenChange,
+    sucursales,
     tags,
     agents,
     csrfToken,
     onBotStatusChanged,
+    onSlaConfigChanged,
 }: BotConfigModalProps) {
     const [section, setSection] = useState<SectionKey>('general');
     const [setting, setSetting] = useState<CrmBotSettingRecord | null>(null);
@@ -384,7 +389,15 @@ return;
                 setSetting(json.setting);
                 setSavedSnapshot(JSON.stringify(json.setting));
                 onBotStatusChanged(Boolean(json.setting?.is_enabled));
-                toast.success('Configuración del Bot guardada');
+
+                if (json.setting) {
+                    onSlaConfigChanged?.({
+                        warning_minutes: Math.max(1, Number(json.setting.sla_warning_minutes || 10)),
+                        critical_minutes: Math.max(2, Number(json.setting.sla_critical_minutes || 30)),
+                    });
+                }
+
+                toast.success('Configuración guardada');
             } else {
                 const firstError = json.errors ? (Object.values(json.errors)[0] as string[])?.[0] : null;
                 toast.error(firstError || json.message || 'No se pudo guardar la configuración');
@@ -470,14 +483,25 @@ return;
 
     const toggleWorkingDay = (day: number) => {
         if (!setting) {
-return;
-}
+            return;
+        }
 
         const exists = setting.working_days.includes(day);
         const next = exists
             ? setting.working_days.filter((d) => d !== day)
             : [...setting.working_days, day].sort((a, b) => a - b);
         patchSetting({ working_days: next });
+    };
+
+    const toggleAutoAssignAgent = (agentId: number) => {
+        if (!setting) {
+            return;
+        }
+
+        const current = setting.auto_assign_agent_ids ?? [];
+        const exists = current.includes(agentId);
+        const next = exists ? current.filter((id) => id !== agentId) : [...current, agentId];
+        patchSetting({ auto_assign_agent_ids: next });
     };
 
     // ── Reglas ─────────────────────────────────────────────
@@ -750,6 +774,12 @@ setSimInput('');
             icon: CalendarClock,
             badge: csatSummary && csatSummary.total_responses > 0 ? `${csatSummary.average_rating}★` : undefined,
         },
+        {
+            key: 'team',
+            label: 'Equipo y SLA',
+            icon: Users,
+            badge: setting?.auto_assign_enabled ? 'Auto' : undefined,
+        },
         { key: 'rules', label: 'Reglas automáticas', icon: Sparkles, badge: String(rules.length) },
         { key: 'simulator', label: 'Simulador en vivo', icon: FlaskConical },
     ];
@@ -759,7 +789,8 @@ setSimInput('');
         section === 'menu' ||
         section === 'hours' ||
         section === 'handoff' ||
-        section === 'followups';
+        section === 'followups' ||
+        section === 'team';
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -1521,6 +1552,170 @@ setSimInput('');
                                                 </div>
                                             </div>
                                         )}
+                                    </SectionCard>
+                                </div>
+                            )}
+
+                            {/* EQUIPO Y SLA */}
+                            {section === 'team' && (
+                                <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+                                    <SectionCard
+                                        title="Auto-asignación automática (Round-Robin por sucursal)"
+                                        description="Distribuye equitativamente cada conversación nueva sin asignar entre los asesores de la sucursal en lugar de dejarlas en Sin asignar."
+                                        action={
+                                            <Switch
+                                                checked={Boolean(setting.auto_assign_enabled)}
+                                                onCheckedChange={(v) =>
+                                                    patchSetting({ auto_assign_enabled: v })
+                                                }
+                                            />
+                                        }
+                                    >
+                                        <div className="space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="space-y-0.5">
+                                                    <Label className="text-xs font-medium">
+                                                        Asesores elegibles (opcional)
+                                                    </Label>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        Si no marcas ninguno, rotará automáticamente entre todos los usuarios de la sucursal del chat.
+                                                    </p>
+                                                </div>
+                                                {(setting.auto_assign_agent_ids?.length ?? 0) > 0 && (
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        className="h-7 px-2 text-xs text-muted-foreground"
+                                                        onClick={() =>
+                                                            patchSetting({
+                                                                auto_assign_agent_ids: [],
+                                                            })
+                                                        }
+                                                    >
+                                                        Usar todos por sucursal
+                                                    </Button>
+                                                )}
+                                            </div>
+
+                                            {agents.length === 0 ? (
+                                                <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+                                                    No hay asesores registrados en esta empresa.
+                                                </p>
+                                            ) : (
+                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                                    {agents.map((ag) => {
+                                                        const selected = (
+                                                            setting.auto_assign_agent_ids ?? []
+                                                        ).includes(ag.id);
+                                                        const branchName = sucursales.find(
+                                                            (s) => s.id === ag.sucursal_id,
+                                                        )?.nombre;
+
+                                                        return (
+                                                            <button
+                                                                key={ag.id}
+                                                                type="button"
+                                                                disabled={!setting.auto_assign_enabled}
+                                                                onClick={() =>
+                                                                    toggleAutoAssignAgent(ag.id)
+                                                                }
+                                                                className={cn(
+                                                                    'flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left text-xs transition-colors disabled:opacity-50',
+                                                                    selected
+                                                                        ? 'border-emerald-500/50 bg-emerald-500/10 text-foreground'
+                                                                        : 'bg-background hover:bg-muted/50',
+                                                                )}
+                                                            >
+                                                                <div className="min-w-0">
+                                                                    <p className="truncate font-medium">
+                                                                        {ag.name}
+                                                                    </p>
+                                                                    <p className="truncate text-[11px] text-muted-foreground">
+                                                                        {branchName || ag.email}
+                                                                    </p>
+                                                                </div>
+                                                                <span
+                                                                    className={cn(
+                                                                        'flex size-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold',
+                                                                        selected
+                                                                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                                                                            : 'border-border',
+                                                                    )}
+                                                                >
+                                                                    {selected ? '✓' : ''}
+                                                                </span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </SectionCard>
+
+                                    <SectionCard
+                                        title="Alertas de tiempo de respuesta (SLA)"
+                                        description="Resalta automáticamente en la lista de conversaciones los chats que llevan demasiados minutos esperando una respuesta humana."
+                                    >
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <div className="space-y-2 rounded-xl border bg-background p-4">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <Label className="text-xs font-semibold">
+                                                        Umbral de advertencia (ámbar)
+                                                    </Label>
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                                                        <Clock className="size-3" />
+                                                        {setting.sla_warning_minutes ?? 10}m
+                                                    </span>
+                                                </div>
+                                                <Input
+                                                    type="number"
+                                                    min={1}
+                                                    max={1440}
+                                                    value={setting.sla_warning_minutes ?? 10}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            sla_warning_minutes:
+                                                                Number(e.target.value) || 10,
+                                                        })
+                                                    }
+                                                />
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Minutos desde el último mensaje del cliente para mostrar la alerta en ámbar.
+                                                </p>
+                                            </div>
+
+                                            <div className="space-y-2 rounded-xl border bg-background p-4">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <Label className="text-xs font-semibold">
+                                                        Umbral crítico (rojo)
+                                                    </Label>
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 tabular-nums dark:text-rose-300">
+                                                        <Clock className="size-3" />
+                                                        {setting.sla_critical_minutes ?? 30}m
+                                                    </span>
+                                                </div>
+                                                <Input
+                                                    type="number"
+                                                    min={2}
+                                                    max={2880}
+                                                    value={setting.sla_critical_minutes ?? 30}
+                                                    onChange={(e) =>
+                                                        patchSetting({
+                                                            sla_critical_minutes:
+                                                                Number(e.target.value) || 30,
+                                                        })
+                                                    }
+                                                />
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Minutos de espera para escalar el resaltado a rojo urgente.
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <p className="text-xs text-muted-foreground">
+                                            El contador de SLA se limpia automáticamente en cuanto un asesor humano responde al cliente o marca el chat como Resuelto.
+                                        </p>
                                     </SectionCard>
                                 </div>
                             )}

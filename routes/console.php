@@ -38,5 +38,11 @@ Schedule::command('crm-inbox:run-followups')
     ->withoutOverlapping()
     ->description('Seguimientos automáticos de presupuestos, retiro de equipos y encuestas de satisfacción CSAT');
 
+// Envío cada minuto de mensajes programados en CRMInbox
+Schedule::command('crm-inbox:send-scheduled')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->description('Envío automático de mensajes programados desde CRMInbox');
+
 
 

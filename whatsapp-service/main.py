@@ -79,6 +79,9 @@ class SendTextRequest(BaseModel):
     typingMaxSec: Optional[float] = None
     verifyNumber: Optional[bool] = None
     localMessageId: Optional[int] = None
+    quotedMessageId: Optional[str] = None
+    quotedText: Optional[str] = None
+    quotedFromMe: Optional[bool] = None
 
 
 class SendMediaRequest(BaseModel):
@@ -255,6 +258,9 @@ async def send_text_message(instance_name: str, req: SendTextRequest):
         typing_max_sec=req.typingMaxSec,
         verify_number=req.verifyNumber,
         enforce_cooldown=False,
+        quoted_message_id=req.quotedMessageId,
+        quoted_text=req.quotedText,
+        quoted_from_me=req.quotedFromMe,
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Fallo al enviar mensaje"))

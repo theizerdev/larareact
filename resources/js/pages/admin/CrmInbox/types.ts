@@ -56,6 +56,8 @@ export interface CrmConversation {
     unread_count: number;
     last_message_preview: string | null;
     last_message_at: string | null;
+    last_customer_message_at?: string | null;
+    last_agent_reply_at?: string | null;
     updated_at: string;
     bot_paused?: boolean;
     bot_paused_until?: string | null;
@@ -66,11 +68,21 @@ export interface CrmConversation {
     sucursal?: { id: number; nombre: string } | null;
 }
 
+export interface CrmReplyPreview {
+    id: number;
+    direction: 'inbound' | 'outbound' | 'internal_note';
+    body: string | null;
+    message_type: 'text' | 'image' | 'document' | 'audio' | 'note';
+    media_filename: string | null;
+    sender_user_id?: number | null;
+}
+
 export interface CrmMessage {
     id: number;
     conversation_id: number;
     whatsapp_message_id: number | null;
     external_message_id: string | null;
+    reply_to_message_id?: number | null;
     direction: 'inbound' | 'outbound' | 'internal_note';
     sender_user_id: number | null;
     message_type: 'text' | 'image' | 'document' | 'audio' | 'note';
@@ -83,6 +95,29 @@ export interface CrmMessage {
     metadata: Record<string, unknown> | null;
     created_at: string;
     sender?: { id: number; name: string } | null;
+    reply_to?: CrmReplyPreview | null;
+}
+
+export interface CrmScheduledMessage {
+    id: number;
+    conversation_id: number;
+    sender_user_id: number | null;
+    reply_to_message_id: number | null;
+    body: string;
+    scheduled_for: string;
+    status: 'pending' | 'sent' | 'failed' | 'cancelled';
+    sender?: { id: number; name: string } | null;
+    reply_to?: CrmReplyPreview | null;
+}
+
+export interface CrmPresenceMember {
+    id: number;
+    name: string;
+}
+
+export interface CrmSlaConfig {
+    warning_minutes: number;
+    critical_minutes: number;
 }
 
 export interface FixSaleClienteContext {
@@ -178,6 +213,10 @@ export interface CrmBotSettingRecord {
     csat_enabled?: boolean;
     csat_delay_hours?: number;
     csat_message?: string | null;
+    auto_assign_enabled?: boolean;
+    auto_assign_agent_ids?: number[] | null;
+    sla_warning_minutes?: number;
+    sla_critical_minutes?: number;
 }
 
 export interface CrmCsatSummary {

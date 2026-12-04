@@ -43,7 +43,10 @@ class CrmMessageReceived implements ShouldBroadcastNow
                 'assignedUser:id,name',
                 'sucursal:id,nombre',
             ])?->toArray(),
-            'message' => $this->message->fresh(['sender:id,name'])?->toArray(),
+            'message' => $this->message->fresh([
+                'sender:id,name',
+                'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+            ])?->toArray(),
         ];
     }
 }

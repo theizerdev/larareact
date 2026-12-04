@@ -37,6 +37,11 @@ class CrmBotSetting extends CrmInboxModel
         'csat_enabled',
         'csat_delay_hours',
         'csat_message',
+        'auto_assign_enabled',
+        'auto_assign_agent_ids',
+        'auto_assign_last_user_id',
+        'sla_warning_minutes',
+        'sla_critical_minutes',
     ];
 
     protected function casts(): array
@@ -57,6 +62,11 @@ class CrmBotSetting extends CrmInboxModel
             'pickup_reminder_days' => 'integer',
             'csat_enabled' => 'boolean',
             'csat_delay_hours' => 'integer',
+            'auto_assign_enabled' => 'boolean',
+            'auto_assign_agent_ids' => 'array',
+            'auto_assign_last_user_id' => 'integer',
+            'sla_warning_minutes' => 'integer',
+            'sla_critical_minutes' => 'integer',
         ];
     }
 
@@ -123,6 +133,11 @@ class CrmBotSetting extends CrmInboxModel
             'csat_enabled' => false,
             'csat_delay_hours' => 24,
             'csat_message' => "Hola *{{nombre}}* 🙌 Gracias por reparar tu *{{equipo}}* (Orden *#{{orden}}*) en *{{empresa}}*.\n\n¿Cómo calificarías nuestro servicio del *1 al 5*? (donde *5* es excelente ⭐).\nResponde con un número del *1 al 5* y, si deseas, un breve comentario.",
+            'auto_assign_enabled' => false,
+            'auto_assign_agent_ids' => [],
+            'auto_assign_last_user_id' => null,
+            'sla_warning_minutes' => 10,
+            'sla_critical_minutes' => 30,
         ];
     }
 }

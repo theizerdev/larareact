@@ -686,6 +686,11 @@ class WhatsAppService
             } elseif ($this->sucursalModel && $this->sucursalModel->whatsapp_verify_number !== null) {
                 $payload['verifyNumber'] = (bool) $this->sucursalModel->whatsapp_verify_number;
             }
+            if (! empty($options['quotedMessageId'])) {
+                $payload['quotedMessageId'] = (string) $options['quotedMessageId'];
+                $payload['quotedText'] = (string) ($options['quotedText'] ?? '');
+                $payload['quotedFromMe'] = (bool) ($options['quotedFromMe'] ?? false);
+            }
 
             $timeout = $sync ? max($this->timeout, 35) : $this->timeout;
             $response = $this->client()->timeout($timeout)->post($url, $payload);

@@ -1,4 +1,5 @@
 import {
+    Clock,
     Inbox,
     MessageSquarePlus,
     Search,
@@ -6,7 +7,7 @@ import {
     User,
     X,
 } from 'lucide-react';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -27,15 +28,18 @@ import type {
     ConversationCounts,
     ConversationTab,
     CrmConversation,
+    CrmSlaConfig,
     CrmSucursal,
     CrmTag,
 } from '../types';
 import {
+    formatMinutesShort,
     formatPhoneDisplay,
     formatShortTime,
     getAvatarClasses,
     getFirstName,
     getInitials,
+    getSlaState,
     stripWhatsAppMarkdown,
 } from '../utils';
 
@@ -54,9 +58,15 @@ interface ConversationListProps {
     onSucursalIdChange: (val: string) => void;
     tags: CrmTag[];
     sucursales: CrmSucursal[];
+    slaConfig?: CrmSlaConfig;
     loading: boolean;
     onOpenNewChat: () => void;
 }
+
+const DEFAULT_SLA_CONFIG: CrmSlaConfig = {
+    warning_minutes: 10,
+    critical_minutes: 30,
+};
 
 export default function ConversationList({
     conversations,
@@ -73,9 +83,19 @@ export default function ConversationList({
     onSucursalIdChange,
     tags,
     sucursales,
+    slaConfig = DEFAULT_SLA_CONFIG,
     loading,
     onOpenNewChat,
 }: ConversationListProps) {
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            setNowMs(Date.now());
+        }, 30000);
+
+        return () => window.clearInterval(timer);
+    }, []);
     const tabs: { key: ConversationTab; label: string; count: number }[] = [
         { key: 'all', label: 'Todos', count: counts.all },
         { key: 'mine', label: 'Míos', count: counts.mine },
@@ -345,7 +365,13 @@ export default function ConversationList({
                                 ? stripWhatsAppMarkdown(rawPreview)
                                 : formatPhoneDisplay(conv.contact?.phone);
                         const avatarSeed = String(conv.contact?.phone || conv.contact?.name || conv.id);
-                        const hasMeta = Boolean(conv.bot_paused || conv.assigned_user || conv.tags?.length);
+                        const sla = getSlaState(conv, slaConfig, nowMs);
+                        const hasMeta = Boolean(
+                            sla.level !== 'ok' ||
+                                conv.bot_paused ||
+                                conv.assigned_user ||
+                                conv.tags?.length,
+                        );
 
                         return (
                             <button
@@ -355,11 +381,21 @@ export default function ConversationList({
                                 className={cn(
                                     'relative flex w-full items-start gap-3 px-3.5 py-3 text-left transition-colors hover:bg-muted/45',
                                     isSelected && 'bg-emerald-500/[0.08] hover:bg-emerald-500/[0.08]',
+                                    !isSelected &&
+                                        sla.level === 'critical' &&
+                                        'bg-rose-500/[0.045] hover:bg-rose-500/[0.08]',
+                                    !isSelected &&
+                                        sla.level === 'warning' &&
+                                        'bg-amber-500/[0.03] hover:bg-amber-500/[0.06]',
                                 )}
                             >
-                                {isSelected && (
+                                {isSelected ? (
                                     <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-emerald-500" />
-                                )}
+                                ) : sla.level === 'critical' ? (
+                                    <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-rose-500" />
+                                ) : sla.level === 'warning' ? (
+                                    <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-amber-500/80" />
+                                ) : null}
 
                                 {/* Avatar circular */}
                                 <div className="relative shrink-0 pt-0.5">
@@ -421,6 +457,20 @@ export default function ConversationList({
 
                                     {hasMeta && (
                                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                            {sla.level !== 'ok' && (
+                                                <span
+                                                    className={cn(
+                                                        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                                                        sla.level === 'critical'
+                                                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                                                    )}
+                                                    title={`Esperando respuesta hace ${formatMinutesShort(sla.minutes)}`}
+                                                >
+                                                    <Clock className="size-2.5 shrink-0" />
+                                                    {formatMinutesShort(sla.minutes)}
+                                                </span>
+                                            )}
                                             {conv.bot_paused && (
                                                 <span className="inline-flex items-center rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                                                     Asesor

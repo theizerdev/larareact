@@ -57,7 +57,7 @@ from neonize.events import (
     TemporaryBanEv,
 )
 from neonize.proto.waCompanionReg.WACompanionReg_pb2 import DeviceProps
-from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import AudioMessage, Message
+from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import AudioMessage, ContextInfo, ExtendedTextMessage, Message
 from neonize.utils import build_jid
 from neonize.utils.enum import (
     ChatPresence,
@@ -1037,10 +1037,13 @@ class WhatsAppPythonEngine:
                 msg = ev.Message
 
                 text_body = ""
+                quoted_stanza_id = ""
                 if getattr(msg, "conversation", None):
                     text_body = str(msg.conversation).strip()
                 elif msg.HasField("extendedTextMessage") and getattr(msg.extendedTextMessage, "text", None):
                     text_body = str(msg.extendedTextMessage.text).strip()
+                    if msg.extendedTextMessage.HasField("contextInfo"):
+                        quoted_stanza_id = str(getattr(msg.extendedTextMessage.contextInfo, "stanzaID", "") or "").strip()
 
                 is_media = False
                 media_type = "text"
@@ -1054,6 +1057,8 @@ class WhatsAppPythonEngine:
                     mime_type = str(getattr(msg.documentMessage, "mimetype", "") or "application/pdf")
                     filename = str(getattr(msg.documentMessage, "fileName", "") or "documento.pdf")
                     text_body = str(getattr(msg.documentMessage, "caption", "") or "").strip()
+                    if not quoted_stanza_id and msg.documentMessage.HasField("contextInfo"):
+                        quoted_stanza_id = str(getattr(msg.documentMessage.contextInfo, "stanzaID", "") or "").strip()
                 elif msg.HasField("imageMessage"):
                     is_media = True
                     media_type = "image"
@@ -1061,6 +1066,8 @@ class WhatsAppPythonEngine:
                     ext = "png" if "png" in mime_type else ("webp" if "webp" in mime_type else "jpg")
                     filename = f"imagen.{ext}"
                     text_body = str(getattr(msg.imageMessage, "caption", "") or "").strip()
+                    if not quoted_stanza_id and msg.imageMessage.HasField("contextInfo"):
+                        quoted_stanza_id = str(getattr(msg.imageMessage.contextInfo, "stanzaID", "") or "").strip()
                 elif msg.HasField("audioMessage"):
                     is_media = True
                     media_type = "audio"
@@ -1068,6 +1075,8 @@ class WhatsAppPythonEngine:
                     is_ptt = bool(getattr(msg.audioMessage, "PTT", False))
                     ext = "ogg" if "ogg" in mime_type else ("mp3" if "mpeg" in mime_type or "mp3" in mime_type else "ogg")
                     filename = f"nota_voz.{ext}" if is_ptt else f"audio.{ext}"
+                    if not quoted_stanza_id and msg.audioMessage.HasField("contextInfo"):
+                        quoted_stanza_id = str(getattr(msg.audioMessage.contextInfo, "stanzaID", "") or "").strip()
 
                 media_base64 = None
                 media_file_id = None
@@ -1099,6 +1108,8 @@ class WhatsAppPythonEngine:
                     inbound_payload["media_base64"] = media_base64
                 if media_file_id is not None:
                     inbound_payload["media_file_id"] = media_file_id
+                if quoted_stanza_id:
+                    inbound_payload["quoted_message_id"] = quoted_stanza_id
 
                 self._schedule_coro(
                     self._forward_webhook("inbound_message", inbound_payload)
@@ -1620,6 +1631,9 @@ class WhatsAppPythonEngine:
         verify_number: Optional[bool] = None,
         anti_fingerprint: bool = True,
         enforce_cooldown: bool = True,
+        quoted_message_id: Optional[str] = None,
+        quoted_text: Optional[str] = None,
+        quoted_from_me: Optional[bool] = None,
     ) -> Dict[str, Any]:
         rt = self._get_or_create_runtime(instance_name)
         formatted = format_phone_number(to, country_code)
@@ -1741,7 +1755,26 @@ class WhatsAppPythonEngine:
                     with rt.lock:
                         rt.currently_typing_to = None
 
-            resp = await loop.run_in_executor(None, lambda: client.send_message(jid, processed_msg))
+            if quoted_message_id:
+                def _send_quoted_text():
+                    my_jid = f"{rt.phone_number}@s.whatsapp.net" if rt.phone_number else f"{formatted}@s.whatsapp.net"
+                    participant_jid = my_jid if quoted_from_me else f"{formatted}@s.whatsapp.net"
+                    ctx = ContextInfo(
+                        stanzaID=str(quoted_message_id),
+                        participant=participant_jid,
+                        quotedMessage=Message(conversation=(quoted_text or "")[:300]),
+                    )
+                    quoted_proto = Message(
+                        extendedTextMessage=ExtendedTextMessage(
+                            text=processed_msg,
+                            contextInfo=ctx,
+                        )
+                    )
+                    return client.send_message(jid, quoted_proto)
+
+                resp = await loop.run_in_executor(None, _send_quoted_text)
+            else:
+                resp = await loop.run_in_executor(None, lambda: client.send_message(jid, processed_msg))
             ext_id = str(getattr(resp, "ID", "") or f"fix_{int(time.time() * 1000)}")
 
             with rt.lock:

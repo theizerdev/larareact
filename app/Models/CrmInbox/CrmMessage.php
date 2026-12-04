@@ -19,6 +19,7 @@ class CrmMessage extends CrmInboxModel
         'external_message_id',
         'direction',
         'sender_user_id',
+        'reply_to_message_id',
         'message_type',
         'body',
         'media_path',
@@ -45,6 +46,11 @@ class CrmMessage extends CrmInboxModel
     public function sender(): BelongsTo
     {
         return $this->belongsTo(User::class, 'sender_user_id');
+    }
+
+    public function replyTo(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reply_to_message_id');
     }
 
     public function getMediaUrlAttribute(): ?string

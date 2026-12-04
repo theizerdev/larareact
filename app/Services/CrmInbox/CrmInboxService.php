@@ -18,6 +18,7 @@ use App\Models\Empresa;
 use App\Models\OrdenReparacion;
 use App\Models\Sale;
 use App\Models\Sucursal;
+use App\Models\User;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use App\Services\WhatsAppService;
 use Illuminate\Http\UploadedFile;
@@ -125,10 +126,20 @@ class CrmInboxService
             $body = $mediaFilename ?? '';
         }
 
+        $replyToMessageId = null;
+        if (! empty($data['quoted_message_id'])) {
+            $quoted = CrmMessage::query()
+                ->where('conversation_id', $conversation->id)
+                ->where('external_message_id', (string) $data['quoted_message_id'])
+                ->first(['id']);
+            $replyToMessageId = $quoted?->id;
+        }
+
         $message = CrmMessage::create([
             'conversation_id' => $conversation->id,
             'external_message_id' => $externalId,
             'direction' => CrmMessage::DIRECTION_INBOUND,
+            'reply_to_message_id' => $replyToMessageId,
             'message_type' => $mediaType,
             'body' => $body !== '' ? $body : null,
             'media_path' => $mediaPath,
@@ -146,12 +157,19 @@ class CrmInboxService
             'unread_count' => $conversation->unread_count + 1,
             'last_message_preview' => $preview,
             'last_message_at' => now(),
+            'last_customer_message_at' => now(),
         ];
         if ($conversation->status === CrmConversation::STATUS_RESOLVED) {
             $convUpdates['status'] = CrmConversation::STATUS_OPEN;
         }
         if ($instance !== '' && empty($conversation->instance_name)) {
             $convUpdates['instance_name'] = $instance;
+        }
+        if ($conversation->assigned_user_id === null) {
+            $autoAssignedId = $this->resolveRoundRobinAgentId($empresaId, $sucursalId);
+            if ($autoAssignedId !== null) {
+                $convUpdates['assigned_user_id'] = $autoAssignedId;
+            }
         }
         $conversation->update($convUpdates);
         $conversation->refresh();
@@ -367,6 +385,13 @@ class CrmInboxService
             $storedMediaPath = null;
         }
 
+        $replyToMessage = null;
+        if (! empty($options['reply_to_message_id'])) {
+            $replyToMessage = CrmMessage::query()
+                ->where('conversation_id', $conversation->id)
+                ->find((int) $options['reply_to_message_id']);
+        }
+
         $adapterOptions = [
             'sync' => $options['sync'] ?? true,
             'instance' => $conversation->instance_name,
@@ -374,6 +399,12 @@ class CrmInboxService
             'is_ptt' => ! empty($options['is_ptt']),
             'audio_duration' => (int) ($options['audio_duration'] ?? 0),
         ];
+
+        if ($replyToMessage && ! empty($replyToMessage->external_message_id)) {
+            $adapterOptions['quotedMessageId'] = (string) $replyToMessage->external_message_id;
+            $adapterOptions['quotedText'] = (string) ($replyToMessage->body ?: $replyToMessage->media_filename ?: '');
+            $adapterOptions['quotedFromMe'] = $replyToMessage->direction === CrmMessage::DIRECTION_OUTBOUND;
+        }
 
         if ($channelMediaTarget !== null) {
             $result = $this->channelAdapter->sendMedia(
@@ -406,6 +437,7 @@ class CrmInboxService
             'is_ptt' => $isPtt ? true : null,
             'audio_duration' => $audioDuration > 0 ? $audioDuration : null,
             'document_source' => $options['document_source'] ?? null,
+            'scheduled_message_id' => ! empty($options['scheduled_message_id']) ? (int) $options['scheduled_message_id'] : null,
         ]);
 
         $message = CrmMessage::create([
@@ -414,6 +446,7 @@ class CrmInboxService
             'external_message_id' => $result['external_message_id'] ?? null,
             'direction' => CrmMessage::DIRECTION_OUTBOUND,
             'sender_user_id' => $senderUserId,
+            'reply_to_message_id' => $replyToMessage?->id,
             'message_type' => $mediaType,
             'body' => $interpolatedBody !== '' ? $interpolatedBody : ($mediaFilename ?? null),
             'media_path' => $storedMediaPath,
@@ -431,7 +464,7 @@ class CrmInboxService
         if ($senderUserId) {
             $convUpdates['unread_count'] = 0;
         }
-        // Si responde un agente humano (no bot), pausar automáticamente el bot para evitar respuestas cruzadas
+        // Si responde un agente humano (no bot), pausar automáticamente el bot y registrar respuesta SLA
         if (! $isBot && $senderUserId !== null) {
             $pauseMinutes = 720;
             try {
@@ -447,6 +480,7 @@ class CrmInboxService
             }
             $convUpdates['bot_paused_until'] = now()->addMinutes($pauseMinutes);
             $convUpdates['bot_state'] = null;
+            $convUpdates['last_agent_reply_at'] = now();
         }
         if (empty($conversation->instance_name) && ! empty($result['instance_name'])) {
             $convUpdates['instance_name'] = $result['instance_name'];
@@ -477,7 +511,10 @@ class CrmInboxService
             ],
         ]);
 
-        return $message->load('sender:id,name');
+        return $message->load([
+            'sender:id,name',
+            'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+        ]);
     }
 
     /**
@@ -574,7 +611,10 @@ class CrmInboxService
 
         $this->safeDispatchEvent(new CrmMessageSent($message, $conversation));
 
-        return $message->load('sender:id,name');
+        return $message->load([
+            'sender:id,name',
+            'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+        ]);
     }
 
     /**
@@ -933,6 +973,81 @@ class CrmInboxService
             event($event);
         } catch (\Throwable $e) {
             Log::warning('CRMInbox broadcast skipped: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Asigna el siguiente agente disponible por Round-Robin en la sucursal (o empresa) si está activo.
+     */
+    private function resolveRoundRobinAgentId(int $empresaId, ?int $sucursalId): ?int
+    {
+        try {
+            $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+            if (! Schema::connection($conn)->hasTable('crm_bot_settings')) {
+                return null;
+            }
+
+            $setting = CrmBotSetting::resolveFor($empresaId, $sucursalId);
+            if (! $setting || ! $setting->auto_assign_enabled) {
+                return null;
+            }
+
+            $configuredPool = is_array($setting->auto_assign_agent_ids)
+                ? array_values(array_filter(array_map('intval', $setting->auto_assign_agent_ids)))
+                : [];
+
+            $baseQuery = User::query()
+                ->where('empresa_id', $empresaId)
+                ->where(function ($q) {
+                    $q->whereNull('status')->orWhereIn('status', ['activo', 'active', '1']);
+                })
+                ->orderBy('id');
+
+            if ($configuredPool !== []) {
+                $candidates = (clone $baseQuery)
+                    ->whereIn('id', $configuredPool)
+                    ->when($sucursalId !== null, function ($q) use ($sucursalId) {
+                        $q->where(fn ($sub) => $sub->whereNull('sucursal_id')->orWhere('sucursal_id', $sucursalId));
+                    })
+                    ->pluck('id')
+                    ->all();
+
+                if ($candidates === []) {
+                    $candidates = (clone $baseQuery)->whereIn('id', $configuredPool)->pluck('id')->all();
+                }
+            } else {
+                $candidates = $sucursalId !== null
+                    ? (clone $baseQuery)->where('sucursal_id', $sucursalId)->pluck('id')->all()
+                    : [];
+
+                if ($candidates === []) {
+                    $candidates = (clone $baseQuery)->pluck('id')->all();
+                }
+            }
+
+            if ($candidates === []) {
+                return null;
+            }
+
+            $candidates = array_values(array_map('intval', $candidates));
+            $lastId = $setting->auto_assign_last_user_id ? (int) $setting->auto_assign_last_user_id : null;
+            $nextIndex = 0;
+
+            if ($lastId !== null) {
+                $pos = array_search($lastId, $candidates, true);
+                if ($pos !== false) {
+                    $nextIndex = ($pos + 1) % count($candidates);
+                }
+            }
+
+            $selectedId = $candidates[$nextIndex];
+            $setting->update(['auto_assign_last_user_id' => $selectedId]);
+
+            return $selectedId;
+        } catch (\Throwable $e) {
+            Log::warning('CRMInbox Round-Robin error: ' . $e->getMessage());
+
+            return null;
         }
     }
 }

@@ -27,6 +27,8 @@ class CrmConversation extends CrmInboxModel
         'unread_count',
         'last_message_preview',
         'last_message_at',
+        'last_customer_message_at',
+        'last_agent_reply_at',
         'bot_paused',
         'bot_paused_until',
         'bot_state',
@@ -41,6 +43,8 @@ class CrmConversation extends CrmInboxModel
         return [
             'unread_count' => 'integer',
             'last_message_at' => 'datetime',
+            'last_customer_message_at' => 'datetime',
+            'last_agent_reply_at' => 'datetime',
             'bot_paused' => 'boolean',
             'bot_paused_until' => 'datetime',
             'bot_last_replied_at' => 'datetime',
@@ -82,5 +86,10 @@ class CrmConversation extends CrmInboxModel
     public function sucursal(): BelongsTo
     {
         return $this->belongsTo(Sucursal::class, 'sucursal_id');
+    }
+
+    public function scheduledMessages(): HasMany
+    {
+        return $this->hasMany(CrmScheduledMessage::class, 'conversation_id');
     }
 }

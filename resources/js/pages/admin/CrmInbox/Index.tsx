@@ -1,5 +1,7 @@
 import { Head, Link } from '@inertiajs/react';
 import {
+    Bell,
+    BellOff,
     Bot,
     KeyRound,
     Loader2,
@@ -45,12 +47,20 @@ import type {
     CrmAgent,
     CrmConversation,
     CrmMessage,
+    CrmPresenceMember,
     CrmQuickReply,
+    CrmScheduledMessage,
+    CrmSlaConfig,
     CrmSucursal,
     CrmTag,
     FixSaleContextData,
     FixSaleWhatsAppTemplate,
 } from './types';
+import {
+    formatPhoneDisplay,
+    playNotificationSound,
+    showDesktopNotification,
+} from './utils';
 
 interface CrmInboxIndexProps {
     agents: CrmAgent[];
@@ -62,11 +72,14 @@ interface CrmInboxIndexProps {
     currencySymbol?: string;
     empresaId: number;
     botEnabled?: boolean;
+    slaConfig?: CrmSlaConfig;
     canManageIntegrations: boolean;
     availableScopes: string[];
     availableEvents: string[];
     baseUrl: string;
     initialUnreadCount: number;
+    currentUserId?: number | null;
+    currentUserName?: string | null;
 }
 
 export default function CrmInboxIndex({
@@ -79,10 +92,13 @@ export default function CrmInboxIndex({
     currencySymbol = '$',
     empresaId,
     botEnabled: initialBotEnabled = false,
+    slaConfig: initialSlaConfig,
     canManageIntegrations,
     availableScopes,
     availableEvents,
     baseUrl,
+    currentUserId = null,
+    currentUserName = null,
 }: CrmInboxIndexProps) {
     const csrfToken =
         typeof document !== 'undefined'
@@ -119,6 +135,19 @@ export default function CrmInboxIndex({
     const [integrationsOpen, setIntegrationsOpen] = useState(false);
     const [botModalOpen, setBotModalOpen] = useState(false);
     const [botEnabled, setBotEnabled] = useState(initialBotEnabled);
+    const [slaConfigState, setSlaConfigState] = useState<CrmSlaConfig>(
+        initialSlaConfig ?? { warning_minutes: 10, critical_minutes: 30 },
+    );
+    const [scheduledMessages, setScheduledMessages] = useState<CrmScheduledMessage[]>([]);
+    const [otherViewers, setOtherViewers] = useState<CrmPresenceMember[]>([]);
+    const [typingMap, setTypingMap] = useState<Record<number, { name: string; until: number }>>({});
+    const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() => {
+        if (typeof window === 'undefined') {
+            return true;
+        }
+
+        return window.localStorage.getItem('crm_inbox_alerts_enabled') !== '0';
+    });
     const [newChatOpen, setNewChatOpen] = useState(false);
     const [newChatPhone, setNewChatPhone] = useState('');
     const [newChatName, setNewChatName] = useState('');
@@ -133,10 +162,59 @@ export default function CrmInboxIndex({
 
     const lastMessageIdRef = useRef<number>(0);
     const selectedConversationIdRef = useRef<number | null>(null);
+    const alertsEnabledRef = useRef<boolean>(alertsEnabled);
+    const prevUnreadTotalRef = useRef<number>(-1);
+    const presenceChannelRef = useRef<{ whisper?: (event: string, data: unknown) => void } | null>(
+        null,
+    );
+    const lastTypingWhisperRef = useRef<number>(0);
+    const handleSelectConversationRef = useRef<(conv: CrmConversation) => void>(() => {});
 
     useEffect(() => {
         selectedConversationIdRef.current = selectedConversation?.id ?? null;
     }, [selectedConversation?.id]);
+
+    useEffect(() => {
+        alertsEnabledRef.current = alertsEnabled;
+    }, [alertsEnabled]);
+
+    const typingAgents = useMemo<CrmPresenceMember[]>(
+        () =>
+            Object.entries(typingMap).map(([id, entry]) => ({
+                id: Number(id),
+                name: entry.name,
+            })),
+        [typingMap],
+    );
+
+    const hasTypingAgents = typingAgents.length > 0;
+
+    useEffect(() => {
+        if (!hasTypingAgents) {
+            return;
+        }
+
+        const timer = window.setInterval(() => {
+            const now = Date.now();
+
+            setTypingMap((prev) => {
+                let changed = false;
+                const next: Record<number, { name: string; until: number }> = {};
+
+                Object.entries(prev).forEach(([id, entry]) => {
+                    if (entry.until > now) {
+                        next[Number(id)] = entry;
+                    } else {
+                        changed = true;
+                    }
+                });
+
+                return changed ? next : prev;
+            });
+        }, 1200);
+
+        return () => window.clearInterval(timer);
+    }, [hasTypingAgents]);
 
     const connectedBranchesCount = useMemo(
         () => sucursales.filter((s) => s.whatsapp_status === 'connected').length,
@@ -177,6 +255,19 @@ export default function CrmInboxIndex({
                 setConversations(json.conversations ?? []);
 
                 if (json.counts) {
+                    const nextUnread = Number(json.counts.unread_total ?? 0);
+
+                    if (
+                        silent &&
+                        realtimeStatus !== 'connected' &&
+                        alertsEnabledRef.current &&
+                        prevUnreadTotalRef.current >= 0 &&
+                        nextUnread > prevUnreadTotalRef.current
+                    ) {
+                        playNotificationSound();
+                    }
+
+                    prevUnreadTotalRef.current = nextUnread;
                     setCounts(json.counts);
                 }
             } finally {
@@ -185,7 +276,7 @@ export default function CrmInboxIndex({
                 }
             }
         },
-        [tab, search, tagId, sucursalId],
+        [tab, search, tagId, sucursalId, realtimeStatus],
     );
 
     const fetchMessages = useCallback(async (convId: number, deltaOnly = false) => {
@@ -231,6 +322,10 @@ export default function CrmInboxIndex({
 
             if (json.conversation) {
                 setSelectedConversation(json.conversation);
+            }
+
+            if (Array.isArray(json.scheduled_messages)) {
+                setScheduledMessages(json.scheduled_messages);
             }
         } finally {
             if (!deltaOnly) {
@@ -293,6 +388,7 @@ export default function CrmInboxIndex({
                 setConversations(json.conversations ?? []);
 
                 if (json.counts) {
+                    prevUnreadTotalRef.current = Number(json.counts.unread_total ?? 0);
                     setCounts(json.counts);
                 }
             } finally {
@@ -387,11 +483,35 @@ export default function CrmInboxIndex({
 
                 appendMessageIfActive(conv, msg);
 
-                if (
-                    conv &&
-                    selectedConversationIdRef.current === conv.id &&
-                    document.visibilityState === 'visible'
-                ) {
+                const isActiveChat = Boolean(conv && selectedConversationIdRef.current === conv.id);
+                const isTabVisible =
+                    typeof document === 'undefined' || document.visibilityState === 'visible';
+
+                if (alertsEnabledRef.current && conv && msg && (!isTabVisible || !isActiveChat)) {
+                    playNotificationSound();
+
+                    if (!isTabVisible) {
+                        const senderTitle =
+                            conv.contact?.name ||
+                            formatPhoneDisplay(conv.contact?.phone) ||
+                            'Nuevo mensaje WhatsApp';
+                        const bodyPreview =
+                            msg.body?.trim() ||
+                            (msg.message_type === 'audio'
+                                ? 'Nota de voz'
+                                : msg.message_type === 'image'
+                                  ? 'Imagen adjunta'
+                                  : msg.message_type === 'document'
+                                    ? 'Documento adjunto'
+                                    : 'Nuevo mensaje en CRM Inbox');
+
+                        showDesktopNotification(senderTitle, bodyPreview, () => {
+                            handleSelectConversationRef.current(conv);
+                        });
+                    }
+                }
+
+                if (conv && isActiveChat && isTabVisible) {
                     fetch(`/admin/crm-inbox/api/conversations/${conv.id}`, {
                         method: 'PATCH',
                         headers: {
@@ -411,6 +531,18 @@ export default function CrmInboxIndex({
             '.message.sent',
             (payload: { conversation?: CrmConversation; message?: CrmMessage }) => {
                 appendMessageIfActive(payload.conversation, payload.message);
+
+                const sentScheduledId = payload.message?.metadata?.scheduled_message_id;
+
+                if (
+                    typeof sentScheduledId === 'number' &&
+                    payload.conversation?.id === selectedConversationIdRef.current
+                ) {
+                    setScheduledMessages((prev) =>
+                        prev.filter((sm) => sm.id !== sentScheduledId),
+                    );
+                }
+
                 fetchConversationsRef.current(true);
             },
         );
@@ -452,6 +584,72 @@ export default function CrmInboxIndex({
         };
     }, [empresaId, csrfToken]);
 
+    // PresenceChannel por conversación (colisión de agentes en vivo)
+    useEffect(() => {
+        const convId = selectedConversation?.id;
+        const echo = getEcho();
+
+        if (!convId || !echo) {
+            presenceChannelRef.current = null;
+
+            return;
+        }
+
+        const channelName = `crm-inbox.conversation.${convId}`;
+        const presence = echo.join(channelName);
+
+        presenceChannelRef.current = presence as unknown as {
+            whisper?: (event: string, data: unknown) => void;
+        };
+
+        presence
+            .here((members: CrmPresenceMember[]) => {
+                setOtherViewers(members.filter((m) => m.id !== currentUserId));
+            })
+            .joining((member: CrmPresenceMember) => {
+                if (member.id === currentUserId) {
+                    return;
+                }
+
+                setOtherViewers((prev) =>
+                    prev.some((m) => m.id === member.id) ? prev : [...prev, member],
+                );
+            })
+            .leaving((member: CrmPresenceMember) => {
+                setOtherViewers((prev) => prev.filter((m) => m.id !== member.id));
+                setTypingMap((prev) => {
+                    if (!(member.id in prev)) {
+                        return prev;
+                    }
+
+                    const next = { ...prev };
+                    delete next[member.id];
+
+                    return next;
+                });
+            })
+            .listenForWhisper('typing', (data: { id?: number; name?: string }) => {
+                if (!data?.id || data.id === currentUserId) {
+                    return;
+                }
+
+                const agentId = data.id;
+
+                setTypingMap((prev) => ({
+                    ...prev,
+                    [agentId]: {
+                        name: data.name || 'Otro agente',
+                        until: Date.now() + 4500,
+                    },
+                }));
+            });
+
+        return () => {
+            presenceChannelRef.current = null;
+            echo.leave(channelName);
+        };
+    }, [selectedConversation?.id, currentUserId]);
+
     // Respaldo por polling de 8 s únicamente cuando WebSocket no está conectado
     useEffect(() => {
         if (realtimeStatus === 'connected') {
@@ -473,13 +671,134 @@ export default function CrmInboxIndex({
         return () => window.clearInterval(timer);
     }, [realtimeStatus, fetchConversations, fetchMessages, selectedConversation?.id]);
 
-    const handleSelectConversation = (conv: CrmConversation) => {
-        setSelectedConversation(conv);
-        fetchMessages(conv.id, false);
-        fetchContactContext(conv.contact_id);
-        setConversations((prev) =>
-            prev.map((c) => (c.id === conv.id ? { ...c, unread_count: 0 } : c)),
+    const handleSelectConversation = useCallback(
+        (conv: CrmConversation) => {
+            setSelectedConversation(conv);
+            setOtherViewers([]);
+            setTypingMap({});
+            setScheduledMessages([]);
+            fetchMessages(conv.id, false);
+            fetchContactContext(conv.contact_id);
+            setConversations((prev) =>
+                prev.map((c) => (c.id === conv.id ? { ...c, unread_count: 0 } : c)),
+            );
+        },
+        [fetchMessages, fetchContactContext],
+    );
+
+    useEffect(() => {
+        handleSelectConversationRef.current = handleSelectConversation;
+    }, [handleSelectConversation]);
+
+    const handleNotifyTyping = useCallback(() => {
+        if (!currentUserId || !presenceChannelRef.current?.whisper) {
+            return;
+        }
+
+        const now = Date.now();
+
+        if (now - lastTypingWhisperRef.current < 2000) {
+            return;
+        }
+
+        lastTypingWhisperRef.current = now;
+        presenceChannelRef.current.whisper('typing', {
+            id: currentUserId,
+            name: currentUserName || 'Agente',
+        });
+    }, [currentUserId, currentUserName]);
+
+    const handleToggleAlerts = () => {
+        const next = !alertsEnabled;
+
+        setAlertsEnabled(next);
+
+        if (typeof window !== 'undefined') {
+            window.localStorage.setItem('crm_inbox_alerts_enabled', next ? '1' : '0');
+        }
+
+        if (next) {
+            if (
+                typeof window !== 'undefined' &&
+                'Notification' in window &&
+                Notification.permission === 'default'
+            ) {
+                Notification.requestPermission().catch(() => {});
+            }
+
+            playNotificationSound();
+            toast.success('Alertas de sonido y escritorio activadas');
+        } else {
+            toast.info('Alertas de sonido silenciadas');
+        }
+    };
+
+    const handleScheduleMessage = async ({
+        body,
+        scheduledFor,
+        replyToMessageId = null,
+    }: {
+        body: string;
+        scheduledFor: string;
+        replyToMessageId?: number | null;
+    }): Promise<boolean> => {
+        if (!selectedConversation) {
+            return false;
+        }
+
+        const res = await fetch(
+            `/admin/crm-inbox/api/conversations/${selectedConversation.id}/scheduled-messages`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({
+                    body,
+                    scheduled_for: scheduledFor,
+                    reply_to_message_id: replyToMessageId,
+                }),
+            },
         );
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo programar el mensaje');
+
+            return false;
+        }
+
+        if (json.scheduled_message) {
+            setScheduledMessages((prev) =>
+                [...prev, json.scheduled_message].sort(
+                    (a, b) =>
+                        new Date(a.scheduled_for).getTime() - new Date(b.scheduled_for).getTime(),
+                ),
+            );
+        }
+
+        toast.success('Mensaje programado correctamente');
+
+        return true;
+    };
+
+    const handleCancelScheduledMessage = async (id: number) => {
+        const res = await fetch(`/admin/crm-inbox/api/scheduled-messages/${id}`, {
+            method: 'DELETE',
+            headers: {
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+        });
+
+        if (res.ok) {
+            setScheduledMessages((prev) => prev.filter((sm) => sm.id !== id));
+            toast.success('Envío programado cancelado');
+        } else {
+            toast.error('No se pudo cancelar el envío programado');
+        }
     };
 
     const handleSendMessage = async ({
@@ -488,12 +807,14 @@ export default function CrmInboxIndex({
         file,
         isPtt = false,
         audioDuration = 0,
+        replyToMessageId = null,
     }: {
         body: string;
         isInternalNote: boolean;
         file: File | null;
         isPtt?: boolean;
         audioDuration?: number;
+        replyToMessageId?: number | null;
     }): Promise<boolean> => {
         if (!selectedConversation) {
             return false;
@@ -509,6 +830,10 @@ export default function CrmInboxIndex({
             }
 
             form.append('is_internal_note', isInternalNote ? '1' : '0');
+
+            if (replyToMessageId) {
+                form.append('reply_to_message_id', String(replyToMessageId));
+            }
 
             if (isPtt) {
                 form.append('is_ptt', '1');
@@ -887,6 +1212,31 @@ export default function CrmInboxIndex({
                     {/* Botones de herramientas bien espaciados */}
                     <div className="flex flex-wrap items-center gap-2">
                         <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className={cn(
+                                'h-8 w-8',
+                                alertsEnabled
+                                    ? 'border-emerald-500/35 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400'
+                                    : 'text-muted-foreground',
+                            )}
+                            onClick={handleToggleAlerts}
+                            title={
+                                alertsEnabled
+                                    ? 'Alertas de sonido y escritorio activas (clic para silenciar)'
+                                    : 'Alertas silenciadas (clic para activar)'
+                            }
+                            aria-label="Alternar alertas de sonido y escritorio"
+                        >
+                            {alertsEnabled ? (
+                                <Bell className="size-3.5" />
+                            ) : (
+                                <BellOff className="size-3.5" />
+                            )}
+                        </Button>
+
+                        <Button
                             asChild
                             size="sm"
                             variant="outline"
@@ -955,6 +1305,7 @@ export default function CrmInboxIndex({
                             onSucursalIdChange={setSucursalId}
                             tags={tags}
                             sucursales={sucursales}
+                            slaConfig={slaConfigState}
                             loading={loadingConversations}
                             onOpenNewChat={() => setNewChatOpen(true)}
                         />
@@ -980,8 +1331,19 @@ export default function CrmInboxIndex({
                             sending={sending}
                             showContextPanel={showContextPanel}
                             onToggleContextPanel={() => setShowContextPanel((prev) => !prev)}
-                            onBack={() => setSelectedConversation(null)}
+                            onBack={() => {
+                                setSelectedConversation(null);
+                                setOtherViewers([]);
+                                setTypingMap({});
+                                setScheduledMessages([]);
+                            }}
                             onOpenNewChat={() => setNewChatOpen(true)}
+                            otherViewers={otherViewers}
+                            typingAgents={typingAgents}
+                            onNotifyTyping={handleNotifyTyping}
+                            scheduledMessages={scheduledMessages}
+                            onScheduleMessage={handleScheduleMessage}
+                            onCancelScheduledMessage={handleCancelScheduledMessage}
                             onSendMessage={handleSendMessage}
                             onUpdateConversation={handleUpdateConversation}
                         />
@@ -1107,6 +1469,7 @@ export default function CrmInboxIndex({
                         agents={agents}
                         csrfToken={csrfToken}
                         onBotStatusChanged={setBotEnabled}
+                        onSlaConfigChanged={setSlaConfigState}
                     />
                     <IntegrationsModal
                         open={integrationsOpen}

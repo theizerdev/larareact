@@ -2,10 +2,14 @@ import {
     AlertCircle,
     ArrowLeft,
     Bot,
+    CalendarClock,
     Check,
     CheckCheck,
+    ChevronDown,
+    ChevronUp,
     Clock,
     Download,
+    Eye,
     FileText,
     Loader2,
     MessageSquare,
@@ -15,6 +19,7 @@ import {
     PanelRightOpen,
     Paperclip,
     PauseCircle,
+    Reply,
     Send,
     StickyNote,
     Tag as TagIcon,
@@ -45,17 +50,22 @@ import type {
     CrmAgent,
     CrmConversation,
     CrmMessage,
+    CrmPresenceMember,
     CrmQuickReply,
+    CrmReplyPreview,
+    CrmScheduledMessage,
     CrmTag,
     FixSaleWhatsAppTemplate,
 } from '../types';
 import {
     formatDateSeparator,
     formatPhoneDisplay,
+    formatScheduledDateTime,
     getAvatarClasses,
     getDateKey,
     getInitials,
     renderWhatsAppFormattedText,
+    stripWhatsAppMarkdown,
 } from '../utils';
 
 interface ChatPanelProps {
@@ -73,12 +83,23 @@ interface ChatPanelProps {
     onToggleContextPanel?: () => void;
     onBack?: () => void;
     onOpenNewChat?: () => void;
+    otherViewers?: CrmPresenceMember[];
+    typingAgents?: CrmPresenceMember[];
+    onNotifyTyping?: () => void;
+    scheduledMessages?: CrmScheduledMessage[];
+    onScheduleMessage?: (payload: {
+        body: string;
+        scheduledFor: string;
+        replyToMessageId?: number | null;
+    }) => Promise<boolean>;
+    onCancelScheduledMessage?: (id: number) => Promise<void>;
     onSendMessage: (payload: {
         body: string;
         isInternalNote: boolean;
         file: File | null;
         isPtt?: boolean;
         audioDuration?: number;
+        replyToMessageId?: number | null;
     }) => Promise<boolean>;
     onUpdateConversation: (payload: {
         status?: ConversationStatus;
@@ -134,6 +155,32 @@ function formatDuration(seconds: number): string {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatReplySnippet(reply: CrmReplyPreview): string {
+    if (reply.body?.trim()) {
+        return stripWhatsAppMarkdown(reply.body).slice(0, 120);
+    }
+
+    if (reply.message_type === 'image') {
+        return 'Imagen adjunta';
+    }
+
+    if (reply.message_type === 'audio') {
+        return 'Nota de voz';
+    }
+
+    if (reply.message_type === 'document') {
+        return reply.media_filename ? `Documento: ${reply.media_filename}` : 'Documento adjunto';
+    }
+
+    return 'Mensaje';
+}
+
+function toLocalDateTimeInput(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export default function ChatPanel({
     conversation,
     messages,
@@ -149,6 +196,12 @@ export default function ChatPanel({
     onToggleContextPanel,
     onBack,
     onOpenNewChat,
+    otherViewers = [],
+    typingAgents = [],
+    onNotifyTyping,
+    scheduledMessages = [],
+    onScheduleMessage,
+    onCancelScheduledMessage,
     onSendMessage,
     onUpdateConversation,
 }: ChatPanelProps) {
@@ -161,6 +214,12 @@ export default function ChatPanel({
     const [isRecording, setIsRecording] = useState(false);
     const [recordingSeconds, setRecordingSeconds] = useState(0);
     const [recordingError, setRecordingError] = useState<string | null>(null);
+    const [replyingTo, setReplyingTo] = useState<CrmMessage | null>(null);
+    const [scheduleOpen, setScheduleOpen] = useState(false);
+    const [scheduleDateTime, setScheduleDateTime] = useState('');
+    const [scheduling, setScheduling] = useState(false);
+    const [scheduledExpanded, setScheduledExpanded] = useState(false);
+    const [prevConvId, setPrevConvId] = useState<number | null>(conversation?.id ?? null);
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -200,6 +259,15 @@ export default function ChatPanel({
             cleanupAudioResources();
         };
     }, []);
+
+    const currentConvId = conversation?.id ?? null;
+
+    if (currentConvId !== prevConvId) {
+        setPrevConvId(currentConvId);
+        setReplyingTo(null);
+        setScheduleOpen(false);
+        setScheduledExpanded(false);
+    }
 
     if (externalDraft && externalDraft !== appliedExternalDraft) {
         setAppliedExternalDraft(externalDraft);
@@ -369,15 +437,78 @@ export default function ChatPanel({
             body: body.trim(),
             isInternalNote,
             file: selectedFile,
+            replyToMessageId: !isInternalNote ? (replyingTo?.id ?? null) : null,
         });
 
         if (ok) {
             setBody('');
             setSelectedFile(null);
+            setReplyingTo(null);
 
             if (fileInputRef.current) {
                 fileInputRef.current.value = '';
             }
+        }
+    };
+
+    const applySchedulePreset = (preset: '1h' | 'tomorrow9' | 'monday9') => {
+        const now = new Date();
+
+        if (preset === '1h') {
+            const target = new Date(now.getTime() + 60 * 60 * 1000);
+            setScheduleDateTime(toLocalDateTimeInput(target));
+
+            return;
+        }
+
+        if (preset === 'tomorrow9') {
+            const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
+            setScheduleDateTime(toLocalDateTimeInput(target));
+
+            return;
+        }
+
+        const dayOfWeek = now.getDay();
+        const daysUntilMonday = dayOfWeek === 1 ? 7 : (8 - dayOfWeek) % 7 || 7;
+        const target = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + daysUntilMonday,
+            9,
+            0,
+            0,
+        );
+        setScheduleDateTime(toLocalDateTimeInput(target));
+    };
+
+    const handleScheduleSubmit = async () => {
+        if (!conversation || !onScheduleMessage || scheduling || !body.trim() || !scheduleDateTime) {
+            return;
+        }
+
+        const parsed = new Date(scheduleDateTime);
+
+        if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+            return;
+        }
+
+        setScheduling(true);
+
+        try {
+            const ok = await onScheduleMessage({
+                body: body.trim(),
+                scheduledFor: parsed.toISOString(),
+                replyToMessageId: replyingTo?.id ?? null,
+            });
+
+            if (ok) {
+                setBody('');
+                setReplyingTo(null);
+                setScheduleOpen(false);
+                setScheduledExpanded(true);
+            }
+        } finally {
+            setScheduling(false);
         }
     };
 
@@ -631,6 +762,37 @@ export default function ChatPanel({
                 </div>
             </header>
 
+            {/* Indicador de presencia en vivo (solo visible si otro agente está viendo o escribiendo) */}
+            {(otherViewers.length > 0 || typingAgents.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/20 bg-sky-500/10 px-4 py-1.5 text-xs text-sky-800 dark:text-sky-200">
+                    <div className="flex items-center gap-2">
+                        <span className="relative flex size-2 shrink-0">
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-500 opacity-75" />
+                            <span className="relative inline-flex size-2 rounded-full bg-sky-500" />
+                        </span>
+                        <Eye className="size-3.5 shrink-0" />
+                        <span>
+                            {typingAgents.length > 0 ? (
+                                <>
+                                    <strong>{typingAgents.map((a) => a.name).join(', ')}</strong>{' '}
+                                    {typingAgents.length === 1
+                                        ? 'está escribiendo una respuesta...'
+                                        : 'están escribiendo una respuesta...'}
+                                </>
+                            ) : (
+                                <>
+                                    <strong>{otherViewers.map((v) => v.name).join(', ')}</strong>{' '}
+                                    {otherViewers.length === 1
+                                        ? 'también está viendo este chat'
+                                        : 'también están viendo este chat'}
+                                </>
+                            )}
+                        </span>
+                    </div>
+                    <span className="text-[11px] opacity-80">Evita respuestas duplicadas</span>
+                </div>
+            )}
+
             {/* Historial de mensajes */}
             <div className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/25 px-5 py-4 dark:bg-zinc-950/60">
                 {loadingMessages ? (
@@ -678,14 +840,30 @@ export default function ChatPanel({
 
                                 <div
                                     className={cn(
-                                        'flex flex-col',
+                                        'group flex items-end gap-1.5',
                                         isNote
-                                            ? 'mx-auto w-full max-w-lg items-center'
+                                            ? 'mx-auto w-full max-w-lg justify-center'
                                             : isOutbound
-                                              ? 'ml-auto max-w-[78%] items-end'
-                                              : 'mr-auto max-w-[78%] items-start',
+                                              ? 'ml-auto max-w-[82%] justify-end'
+                                              : 'mr-auto max-w-[82%] justify-start',
                                     )}
                                 >
+                                    {!isNote && isOutbound && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReplyingTo(msg);
+                                                setIsInternalNote(false);
+                                                textareaRef.current?.focus();
+                                            }}
+                                            className="mb-1 shrink-0 rounded-full p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+                                            title="Responder citando este mensaje"
+                                            aria-label="Responder citando este mensaje"
+                                        >
+                                            <Reply className="size-3.5" />
+                                        </button>
+                                    )}
+
                                     <div
                                         className={cn(
                                             'space-y-1.5 text-sm shadow-xs',
@@ -736,6 +914,26 @@ export default function ChatPanel({
                                                     {msg.sender.name}
                                                 </div>
                                             )}
+
+                                        {!isNote && msg.reply_to && (
+                                            <div
+                                                className={cn(
+                                                    'rounded-r-md border-l-2 px-2.5 py-1 text-xs',
+                                                    isOutbound
+                                                        ? 'border-emerald-200/80 bg-black/15 text-emerald-50/90'
+                                                        : 'border-emerald-500/70 bg-muted/75 text-foreground/85',
+                                                )}
+                                            >
+                                                <p className="text-[10px] font-semibold opacity-85">
+                                                    {msg.reply_to.direction === 'outbound'
+                                                        ? 'Respuesta anterior'
+                                                        : contactDisplayName}
+                                                </p>
+                                                <p className="line-clamp-2 text-[11px] opacity-85">
+                                                    {formatReplySnippet(msg.reply_to)}
+                                                </p>
+                                            </div>
+                                        )}
 
                                         {msg.message_type === 'image' && mediaSrc && (
                                             <button
@@ -840,6 +1038,22 @@ export default function ChatPanel({
                                             )}
                                         </div>
                                     </div>
+
+                                    {!isNote && !isOutbound && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReplyingTo(msg);
+                                                setIsInternalNote(false);
+                                                textareaRef.current?.focus();
+                                            }}
+                                            className="mb-1 shrink-0 rounded-full p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+                                            title="Responder citando este mensaje"
+                                            aria-label="Responder citando este mensaje"
+                                        >
+                                            <Reply className="size-3.5" />
+                                        </button>
+                                    )}
                                 </div>
                             </React.Fragment>
                         );
@@ -847,6 +1061,67 @@ export default function ChatPanel({
                 )}
                 <div ref={endOfMessagesRef} />
             </div>
+
+            {/* Banda discreta de mensajes programados pendientes */}
+            {scheduledMessages.length > 0 && (
+                <div className="border-t border-indigo-500/20 bg-indigo-500/[0.06] px-4 py-2">
+                    <button
+                        type="button"
+                        onClick={() => setScheduledExpanded((prev) => !prev)}
+                        className="flex w-full items-center justify-between gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+                    >
+                        <span className="flex items-center gap-1.5">
+                            <CalendarClock className="size-3.5 shrink-0" />
+                            <span>
+                                {scheduledMessages.length === 1
+                                    ? '1 mensaje programado en este chat'
+                                    : `${scheduledMessages.length} mensajes programados en este chat`}
+                            </span>
+                        </span>
+                        {scheduledExpanded ? (
+                            <ChevronDown className="size-3.5" />
+                        ) : (
+                            <ChevronUp className="size-3.5" />
+                        )}
+                    </button>
+
+                    {scheduledExpanded && (
+                        <div className="mt-2 space-y-1.5">
+                            {scheduledMessages.map((sm) => (
+                                <div
+                                    key={sm.id}
+                                    className="flex items-start justify-between gap-2 rounded-lg border border-indigo-500/20 bg-card px-3 py-2 text-xs"
+                                >
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                            <Clock className="size-3 shrink-0" />
+                                            <span>{formatScheduledDateTime(sm.scheduled_for)}</span>
+                                            {sm.sender?.name && (
+                                                <span className="font-normal text-muted-foreground">
+                                                    · {sm.sender.name}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="line-clamp-2 text-foreground/90">{sm.body}</p>
+                                    </div>
+                                    {onCancelScheduledMessage && (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
+                                            title="Cancelar envío programado"
+                                            onClick={() => onCancelScheduledMessage(sm.id)}
+                                        >
+                                            <Trash2 className="size-3.5" />
+                                        </Button>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* Compositor unificado tipo tarjeta */}
             <form onSubmit={handleSubmit} className="relative border-t bg-card/85 p-3.5">
@@ -923,6 +1198,8 @@ export default function ChatPanel({
                                 onClick={() => {
                                     setIsInternalNote(true);
                                     setSelectedFile(null);
+                                    setReplyingTo(null);
+                                    setScheduleOpen(false);
                                 }}
                                 className={cn(
                                     'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
@@ -962,6 +1239,31 @@ export default function ChatPanel({
                             </div>
                         )}
                     </div>
+
+                    {/* Vista previa del mensaje citado */}
+                    {replyingTo && !isInternalNote && (
+                        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-emerald-500/[0.06] px-3 py-1.5 text-xs">
+                            <div className="min-w-0 flex-1 border-l-2 border-emerald-500 pl-2.5">
+                                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                    Respondiendo a{' '}
+                                    {replyingTo.direction === 'outbound'
+                                        ? replyingTo.sender?.name || 'tu mensaje'
+                                        : contactDisplayName}
+                                </p>
+                                <p className="truncate text-[11px] text-muted-foreground">
+                                    {formatReplySnippet(replyingTo)}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setReplyingTo(null)}
+                                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                aria-label="Cancelar cita"
+                            >
+                                <X className="size-3.5" />
+                            </button>
+                        </div>
+                    )}
 
                     {/* Área de texto o barra activa de grabación de voz */}
                     {isRecording ? (
@@ -1026,7 +1328,13 @@ export default function ChatPanel({
                             <textarea
                                 ref={textareaRef}
                                 value={body}
-                                onChange={(e) => setBody(e.target.value)}
+                                onChange={(e) => {
+                                    setBody(e.target.value);
+
+                                    if (!isInternalNote && e.target.value.trim()) {
+                                        onNotifyTyping?.();
+                                    }
+                                }}
                                 onKeyDown={handleKeyDown}
                                 rows={2}
                                 placeholder={
@@ -1127,24 +1435,133 @@ export default function ChatPanel({
                                     </span>
                                 </div>
 
-                                <Button
-                                    type="submit"
-                                    size="sm"
-                                    disabled={sending || (!body.trim() && !selectedFile)}
-                                    className={cn(
-                                        'h-8 gap-1.5 px-4 text-xs font-medium',
-                                        isInternalNote
-                                            ? 'bg-amber-500 text-amber-950 hover:bg-amber-600'
-                                            : 'bg-emerald-600 text-white hover:bg-emerald-700',
+                                <div className="flex items-center gap-1.5">
+                                    {!isInternalNote && !selectedFile && onScheduleMessage && (
+                                        <Popover
+                                            open={scheduleOpen}
+                                            onOpenChange={(open) => {
+                                                setScheduleOpen(open);
+
+                                                if (open && !scheduleDateTime) {
+                                                    applySchedulePreset('tomorrow9');
+                                                }
+                                            }}
+                                        >
+                                            <PopoverTrigger asChild>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={sending || !body.trim()}
+                                                    className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                                    title="Programar este mensaje para enviarlo más tarde"
+                                                >
+                                                    <CalendarClock className="size-3.5" />
+                                                    <span className="hidden sm:inline">Programar</span>
+                                                </Button>
+                                            </PopoverTrigger>
+                                            <PopoverContent
+                                                align="end"
+                                                className="w-72 space-y-3 p-3.5"
+                                            >
+                                                <div className="space-y-0.5">
+                                                    <p className="text-xs font-semibold">
+                                                        Programar envío
+                                                    </p>
+                                                    <p className="text-[11px] text-muted-foreground">
+                                                        Se enviará automáticamente por WhatsApp en la fecha elegida.
+                                                    </p>
+                                                </div>
+
+                                                <div className="grid grid-cols-3 gap-1.5">
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-7 px-2 text-[11px]"
+                                                        onClick={() => applySchedulePreset('1h')}
+                                                    >
+                                                        En 1 hora
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-7 px-2 text-[11px]"
+                                                        onClick={() =>
+                                                            applySchedulePreset('tomorrow9')
+                                                        }
+                                                    >
+                                                        Mañana 9h
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-7 px-2 text-[11px]"
+                                                        onClick={() =>
+                                                            applySchedulePreset('monday9')
+                                                        }
+                                                    >
+                                                        Lunes 9h
+                                                    </Button>
+                                                </div>
+
+                                                <div className="space-y-1">
+                                                    <label className="text-[11px] font-medium text-muted-foreground">
+                                                        Fecha y hora exacta
+                                                    </label>
+                                                    <input
+                                                        type="datetime-local"
+                                                        value={scheduleDateTime}
+                                                        onChange={(e) =>
+                                                            setScheduleDateTime(e.target.value)
+                                                        }
+                                                        className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                                    />
+                                                </div>
+
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    disabled={
+                                                        scheduling ||
+                                                        !body.trim() ||
+                                                        !scheduleDateTime
+                                                    }
+                                                    onClick={handleScheduleSubmit}
+                                                    className="h-8 w-full gap-1.5 bg-indigo-600 text-xs font-medium text-white hover:bg-indigo-700"
+                                                >
+                                                    {scheduling ? (
+                                                        <Loader2 className="size-3.5 animate-spin" />
+                                                    ) : (
+                                                        <CalendarClock className="size-3.5" />
+                                                    )}
+                                                    Confirmar programación
+                                                </Button>
+                                            </PopoverContent>
+                                        </Popover>
                                     )}
-                                >
-                                    {sending ? (
-                                        <Loader2 className="size-3.5 animate-spin" />
-                                    ) : (
-                                        <Send className="size-3.5" />
-                                    )}
-                                    {isInternalNote ? 'Guardar nota' : 'Enviar'}
-                                </Button>
+
+                                    <Button
+                                        type="submit"
+                                        size="sm"
+                                        disabled={sending || (!body.trim() && !selectedFile)}
+                                        className={cn(
+                                            'h-8 gap-1.5 px-4 text-xs font-medium',
+                                            isInternalNote
+                                                ? 'bg-amber-500 text-amber-950 hover:bg-amber-600'
+                                                : 'bg-emerald-600 text-white hover:bg-emerald-700',
+                                        )}
+                                    >
+                                        {sending ? (
+                                            <Loader2 className="size-3.5 animate-spin" />
+                                        ) : (
+                                            <Send className="size-3.5" />
+                                        )}
+                                        {isInternalNote ? 'Guardar nota' : 'Enviar'}
+                                    </Button>
+                                </div>
                             </div>
                         </>
                     )}

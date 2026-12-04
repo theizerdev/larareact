@@ -15,6 +15,7 @@ use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmCsatResponse;
 use App\Models\CrmInbox\CrmFollowupLog;
 use App\Models\CrmInbox\CrmMessage;
+use App\Models\CrmInbox\CrmScheduledMessage;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
 use App\Models\CrmInbox\CrmWebhookDelivery;
@@ -29,6 +30,7 @@ use App\Models\User;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use App\Services\CrmInbox\CrmFollowupService;
 use App\Services\CrmInbox\CrmInboxService;
+use App\Services\CrmInbox\CrmScheduledMessageService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\UploadedFile;
@@ -69,6 +71,11 @@ class CrmInboxTest extends TestCase
 
         Artisan::call('migrate', [
             '--path' => 'database/migrations/2026_12_04_000004_create_crm_followups_and_csat_tables.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_04_000005_create_crm_team_productivity_tables.php',
             '--force' => true,
         ]);
 
@@ -1696,5 +1703,278 @@ class CrmInboxTest extends TestCase
             ->assertJsonPath('average_rating', 3.5)
             ->assertJsonPath('by_technician.0.tecnico_id', $this->adminUser->id)
             ->assertJsonPath('by_branch.0.sucursal_id', $this->sucursal->id);
+    }
+
+    public function test_round_robin_auto_assignment_rotates_agents_per_branch(): void
+    {
+        $agentB = User::create([
+            'name' => 'Asesor Beta',
+            'email' => 'beta@fixsale.test',
+            'password' => bcrypt('secret'),
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'status' => 'activo',
+        ]);
+
+        $agentC = User::create([
+            'name' => 'Asesor Gamma',
+            'email' => 'gamma@fixsale.test',
+            'password' => bcrypt('secret'),
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'status' => 'activo',
+        ]);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => false,
+            'auto_assign_enabled' => true,
+            'auto_assign_agent_ids' => [],
+        ]));
+
+        $service = app(CrmInboxService::class);
+        $expectedPool = [$this->adminUser->id, $agentB->id, $agentC->id];
+        sort($expectedPool);
+
+        $assignedOrder = [];
+        foreach (['584121000001', '584121000002', '584121000003', '584121000004'] as $idx => $phone) {
+            $msg = $service->handleInboundMessage([
+                'instance' => 'sucursal_demo_1',
+                'from' => $phone,
+                'push_name' => 'Cliente RR ' . ($idx + 1),
+                'message_id' => 'RR_MSG_' . $idx,
+                'text' => 'Hola turno ' . ($idx + 1),
+            ], $this->sucursal);
+
+            $this->assertNotNull($msg);
+            $assignedOrder[] = $msg->conversation->fresh()->assigned_user_id;
+        }
+
+        // Debe rotar equitativamente y volver al primero en el cuarto chat
+        $this->assertSame($expectedPool[0], $assignedOrder[0]);
+        $this->assertSame($expectedPool[1], $assignedOrder[1]);
+        $this->assertSame($expectedPool[2], $assignedOrder[2]);
+        $this->assertSame($expectedPool[0], $assignedOrder[3]);
+
+        // Un segundo mensaje en el primer chat NO debe cambiar su agente asignado
+        $secondMsg = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584121000001',
+            'message_id' => 'RR_MSG_FOLLOW',
+            'text' => 'Seguimiento',
+        ], $this->sucursal);
+        $this->assertSame($expectedPool[0], $secondMsg->conversation->fresh()->assigned_user_id);
+    }
+
+    public function test_sla_timestamps_track_customer_wait_and_clear_on_human_reply(): void
+    {
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturn([
+            'success' => true,
+            'external_message_id' => 'SLA_OUT_1',
+            'whatsapp_message_id' => null,
+            'status' => 'sent',
+            'instance_name' => 'sucursal_demo_1',
+            'error' => null,
+        ]);
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $service = app(CrmInboxService::class);
+        $inbound = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584129998877',
+            'push_name' => 'Cliente SLA',
+            'message_id' => 'SLA_IN_1',
+            'text' => 'Necesito soporte urgente',
+        ], $this->sucursal);
+
+        $conv = $inbound->conversation->fresh();
+        $this->assertNotNull($conv->last_customer_message_at);
+        $this->assertNull($conv->last_agent_reply_at);
+
+        // Respuesta del bot NO debe limpiar el reloj de SLA humano
+        $service->sendMessage($conv, 'Mensaje automático del bot', null, ['is_bot' => true]);
+        $conv->refresh();
+        $this->assertNull($conv->last_agent_reply_at);
+
+        // Respuesta de asesor humano SÍ actualiza last_agent_reply_at
+        $service->sendMessage($conv, 'Hola, ya te atiendo personalmente', $this->adminUser->id);
+        $conv->refresh();
+        $this->assertNotNull($conv->last_agent_reply_at);
+        $this->assertTrue($conv->last_agent_reply_at->greaterThanOrEqualTo($conv->last_customer_message_at));
+    }
+
+    public function test_reply_to_message_links_quoted_message_outbound_and_inbound(): void
+    {
+        $capturedOptions = null;
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(
+            function ($emp, $suc, $phone, $text, $options = []) use (&$capturedOptions) {
+                $capturedOptions = $options;
+
+                return [
+                    'success' => true,
+                    'external_message_id' => 'OUT_QUOTED_1',
+                    'whatsapp_message_id' => null,
+                    'status' => 'sent',
+                    'instance_name' => 'sucursal_demo_1',
+                    'error' => null,
+                ];
+            }
+        );
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $service = app(CrmInboxService::class);
+        $customerMsg = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584123334455',
+            'push_name' => 'Cliente Citas',
+            'message_id' => 'WA_ORIG_100',
+            'text' => '¿Cuánto cuesta cambiar el pin de carga?',
+        ], $this->sucursal);
+
+        $conv = $customerMsg->conversation;
+
+        // Enviar respuesta citando el mensaje del cliente vía HTTP
+        $res = $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conv->id}/messages", [
+                'body' => 'El cambio de pin cuesta $25 con garantía.',
+                'reply_to_message_id' => $customerMsg->id,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('message.reply_to_message_id', $customerMsg->id)
+            ->assertJsonPath('message.reply_to.id', $customerMsg->id);
+
+        $outboundId = $res->json('message.id');
+        $this->assertSame('WA_ORIG_100', $capturedOptions['quotedMessageId'] ?? null);
+        $this->assertSame('¿Cuánto cuesta cambiar el pin de carga?', $capturedOptions['quotedText'] ?? null);
+        $this->assertFalse($capturedOptions['quotedFromMe'] ?? true);
+
+        // Respuesta entrante del cliente citando nuestro mensaje OUT_QUOTED_1
+        $clientReply = $service->handleInboundMessage([
+            'instance' => 'sucursal_demo_1',
+            'from' => '584123334455',
+            'message_id' => 'WA_REPLY_200',
+            'quoted_message_id' => 'OUT_QUOTED_1',
+            'text' => 'Perfecto, mañana lo llevo',
+        ], $this->sucursal);
+
+        $this->assertSame($outboundId, $clientReply->reply_to_message_id);
+    }
+
+    public function test_scheduled_message_creates_dispatches_when_due_and_supports_cancellation(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'SCHED_OUT_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584126667788',
+            'name' => 'Cliente Programado',
+        ]);
+        $conv = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'instance_name' => 'sucursal_demo_1',
+            'channel' => 'whatsapp',
+            'contact_id' => $contact->id,
+            'status' => 'open',
+        ]);
+
+        // Crear dos mensajes programados
+        $firstRes = $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conv->id}/scheduled-messages", [
+                'body' => 'Buenos días, tu equipo está listo para retirar.',
+                'scheduled_for' => now()->addHours(2)->toIso8601String(),
+            ])
+            ->assertCreated()
+            ->assertJsonPath('scheduled_message.status', CrmScheduledMessage::STATUS_PENDING);
+
+        $secondRes = $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conv->id}/scheduled-messages", [
+                'body' => 'Este mensaje se cancelará.',
+                'scheduled_for' => now()->addHours(3)->toIso8601String(),
+            ])
+            ->assertCreated();
+
+        $firstId = $firstRes->json('scheduled_message.id');
+        $secondId = $secondRes->json('scheduled_message.id');
+
+        // Cancelar el segundo
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->deleteJson("/admin/crm-inbox/api/scheduled-messages/{$secondId}")
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertSame(
+            CrmScheduledMessage::STATUS_CANCELLED,
+            CrmScheduledMessage::find($secondId)->status
+        );
+
+        // El endpoint messages debe retornar únicamente el pendiente
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->getJson("/admin/crm-inbox/api/conversations/{$conv->id}/messages")
+            ->assertOk()
+            ->assertJsonCount(1, 'scheduled_messages')
+            ->assertJsonPath('scheduled_messages.0.id', $firstId);
+
+        // Simular que ya llegó la hora del primer mensaje y despachar
+        CrmScheduledMessage::where('id', $firstId)->update(['scheduled_for' => now()->subMinute()]);
+
+        $stats = app(CrmScheduledMessageService::class)->dispatchDueMessages();
+        $this->assertSame(1, $stats['sent']);
+        $this->assertSame(0, $stats['failed']);
+        $this->assertCount(1, $sentTexts);
+        $this->assertSame('Buenos días, tu equipo está listo para retirar.', $sentTexts[0]);
+
+        $dispatched = CrmScheduledMessage::find($firstId);
+        $this->assertSame(CrmScheduledMessage::STATUS_SENT, $dispatched->status);
+        $this->assertNotNull($dispatched->sent_message_id);
+        $this->assertNotNull($dispatched->sent_at);
+    }
+
+    public function test_bot_config_persists_team_round_robin_and_sla_thresholds(): void
+    {
+        $payload = array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'auto_assign_enabled' => true,
+            'auto_assign_agent_ids' => [$this->adminUser->id],
+            'sla_warning_minutes' => 8,
+            'sla_critical_minutes' => 25,
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->putJson('/admin/crm-inbox/api/bot/config', $payload)
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('setting.auto_assign_enabled', true)
+            ->assertJsonPath('setting.auto_assign_agent_ids.0', $this->adminUser->id)
+            ->assertJsonPath('setting.sla_warning_minutes', 8)
+            ->assertJsonPath('setting.sla_critical_minutes', 25);
+
+        $this->assertDatabaseHas('crm_bot_settings', [
+            'empresa_id' => $this->empresa->id,
+            'auto_assign_enabled' => 1,
+            'sla_warning_minutes' => 8,
+            'sla_critical_minutes' => 25,
+        ]);
     }
 }

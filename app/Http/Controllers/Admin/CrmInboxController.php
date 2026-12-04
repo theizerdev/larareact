@@ -11,6 +11,7 @@ use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmQuickReply;
+use App\Models\CrmInbox\CrmScheduledMessage;
 use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
 use App\Models\Empresa;
@@ -84,10 +85,18 @@ class CrmInboxController extends Controller
         $currencySymbol = $empresa?->pais?->simbolo_moneda ?: '$';
 
         $botEnabled = false;
+        $slaConfig = ['warning_minutes' => 10, 'critical_minutes' => 30];
         try {
             $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
             if (Schema::connection($conn)->hasTable('crm_bot_settings')) {
-                $botEnabled = (bool) CrmBotSetting::resolveFor($empresaId)?->is_enabled;
+                $resolvedSetting = CrmBotSetting::resolveFor($empresaId);
+                $botEnabled = (bool) $resolvedSetting?->is_enabled;
+                if ($resolvedSetting) {
+                    $slaConfig = [
+                        'warning_minutes' => max(1, (int) ($resolvedSetting->sla_warning_minutes ?: 10)),
+                        'critical_minutes' => max(2, (int) ($resolvedSetting->sla_critical_minutes ?: 30)),
+                    ];
+                }
             }
         } catch (\Throwable) {
             $botEnabled = false;
@@ -103,12 +112,14 @@ class CrmInboxController extends Controller
             'currencySymbol' => $currencySymbol,
             'empresaId' => $empresaId,
             'botEnabled' => $botEnabled,
+            'slaConfig' => $slaConfig,
             'canManageIntegrations' => Gate::allows('crm_inbox.manage'),
             'availableScopes' => CrmApiKey::AVAILABLE_SCOPES,
             'availableEvents' => CrmWebhook::AVAILABLE_EVENTS,
             'baseUrl' => url('/'),
             'initialUnreadCount' => $initialUnreadCount,
             'currentUserId' => $user?->id,
+            'currentUserName' => $user?->name,
         ]);
     }
 
@@ -195,7 +206,10 @@ class CrmInboxController extends Controller
         }
 
         $messagesQuery = CrmMessage::query()
-            ->with('sender:id,name')
+            ->with([
+                'sender:id,name',
+                'replyTo:id,direction,body,message_type,media_filename,sender_user_id',
+            ])
             ->where('conversation_id', $conversation->id);
 
         if ($afterId > 0) {
@@ -207,9 +221,25 @@ class CrmInboxController extends Controller
             ->limit(250)
             ->get();
 
+        $scheduledMessages = [];
+        try {
+            $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+            if (Schema::connection($conn)->hasTable('crm_scheduled_messages')) {
+                $scheduledMessages = CrmScheduledMessage::query()
+                    ->with(['sender:id,name', 'replyTo:id,direction,body,message_type,media_filename'])
+                    ->where('conversation_id', $conversation->id)
+                    ->where('status', CrmScheduledMessage::STATUS_PENDING)
+                    ->orderBy('scheduled_for')
+                    ->get();
+            }
+        } catch (\Throwable) {
+            $scheduledMessages = [];
+        }
+
         return response()->json([
             'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
             'messages' => $messages,
+            'scheduled_messages' => $scheduledMessages,
         ]);
     }
 
@@ -222,6 +252,7 @@ class CrmInboxController extends Controller
             'is_internal_note' => ['nullable', 'boolean'],
             'is_ptt' => ['nullable', 'boolean'],
             'audio_duration' => ['nullable', 'integer', 'min:0', 'max:600'],
+            'reply_to_message_id' => ['nullable', 'integer'],
             'file' => ['nullable', 'file', 'max:16384', 'mimes:jpg,jpeg,png,webp,gif,pdf,ogg,mp3,wav,m4a,webm,doc,docx,xls,xlsx'],
         ]);
 
@@ -240,6 +271,7 @@ class CrmInboxController extends Controller
                 'is_internal_note' => (bool) ($validated['is_internal_note'] ?? false),
                 'is_ptt' => (bool) ($validated['is_ptt'] ?? false),
                 'audio_duration' => (int) ($validated['audio_duration'] ?? 0),
+                'reply_to_message_id' => ! empty($validated['reply_to_message_id']) ? (int) $validated['reply_to_message_id'] : null,
                 'uploaded_file' => $file,
             ]
         );
@@ -249,6 +281,54 @@ class CrmInboxController extends Controller
             'message' => $message,
             'conversation' => $conversation->fresh(['contact', 'tags:id,name,color', 'assignedUser:id,name', 'sucursal:id,nombre']),
         ], 201);
+    }
+
+    public function storeScheduledMessage(Request $request, CrmConversation $conversation): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        $validated = $request->validate([
+            'body' => ['required', 'string', 'max:4096'],
+            'scheduled_for' => ['required', 'date', 'after:now'],
+            'reply_to_message_id' => ['nullable', 'integer'],
+        ]);
+
+        $replyToId = null;
+        if (! empty($validated['reply_to_message_id'])) {
+            $replyTo = CrmMessage::query()
+                ->where('conversation_id', $conversation->id)
+                ->find((int) $validated['reply_to_message_id']);
+            $replyToId = $replyTo?->id;
+        }
+
+        $scheduled = CrmScheduledMessage::create([
+            'empresa_id' => $conversation->empresa_id,
+            'sucursal_id' => $conversation->sucursal_id,
+            'conversation_id' => $conversation->id,
+            'sender_user_id' => $request->user()?->id,
+            'reply_to_message_id' => $replyToId,
+            'body' => trim((string) $validated['body']),
+            'scheduled_for' => $validated['scheduled_for'],
+            'status' => CrmScheduledMessage::STATUS_PENDING,
+        ]);
+
+        return response()->json([
+            'ok' => true,
+            'scheduled_message' => $scheduled->load(['sender:id,name', 'replyTo:id,direction,body,message_type,media_filename']),
+        ], 201);
+    }
+
+    public function cancelScheduledMessage(Request $request, CrmScheduledMessage $scheduledMessage): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $scheduledMessage->empresa_id);
+
+        if ($scheduledMessage->status !== CrmScheduledMessage::STATUS_PENDING) {
+            return response()->json(['message' => 'Solo se pueden cancelar mensajes pendientes.'], 422);
+        }
+
+        $scheduledMessage->update(['status' => CrmScheduledMessage::STATUS_CANCELLED]);
+
+        return response()->json(['ok' => true]);
     }
 
     public function sendDocument(
@@ -758,6 +838,11 @@ class CrmInboxController extends Controller
             'csat_enabled' => ['nullable', 'boolean'],
             'csat_delay_hours' => ['nullable', 'integer', 'min:1', 'max:336'],
             'csat_message' => ['nullable', 'string', 'max:2000'],
+            'auto_assign_enabled' => ['nullable', 'boolean'],
+            'auto_assign_agent_ids' => ['nullable', 'array'],
+            'auto_assign_agent_ids.*' => ['integer'],
+            'sla_warning_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
+            'sla_critical_minutes' => ['nullable', 'integer', 'min:2', 'max:2880'],
         ]);
 
         $sucursalId = $validated['sucursal_id'] ?? null;
