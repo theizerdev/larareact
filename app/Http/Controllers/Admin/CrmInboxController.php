@@ -140,6 +140,34 @@ class CrmInboxController extends Controller
             ->where('created_at', '>=', $startDate)
             ->where('created_at', '<=', $now)
             ->count();
+        $waitingRows = (clone $conversationBase)
+            ->where('created_at', '>=', $startDate)
+            ->get([
+                'workflow_status',
+                'workflow_status_entered_at',
+                'waiting_customer_minutes',
+                'waiting_internal_minutes',
+            ]);
+        $averageWaitingCustomerMinutes = $waitingRows->isNotEmpty()
+            ? round($waitingRows->avg(function (CrmConversation $conversation) use ($now): int {
+                $currentWait = $conversation->workflow_status === CrmConversation::WORKFLOW_WAITING_CUSTOMER
+                    && $conversation->workflow_status_entered_at
+                    ? max(0, $conversation->workflow_status_entered_at->diffInMinutes($now))
+                    : 0;
+
+                return (int) $conversation->waiting_customer_minutes + $currentWait;
+            }), 1)
+            : null;
+        $averageWaitingInternalMinutes = $waitingRows->isNotEmpty()
+            ? round($waitingRows->avg(function (CrmConversation $conversation) use ($now): int {
+                $currentWait = $conversation->workflow_status === CrmConversation::WORKFLOW_WAITING_INTERNAL
+                    && $conversation->workflow_status_entered_at
+                    ? max(0, $conversation->workflow_status_entered_at->diffInMinutes($now))
+                    : 0;
+
+                return (int) $conversation->waiting_internal_minutes + $currentWait;
+            }), 1)
+            : null;
 
         $agentRows = (clone $conversationBase)
             ->whereNotNull('assigned_user_id')
@@ -218,12 +246,8 @@ class CrmInboxController extends Controller
                 'average_first_response_minutes' => $averageFirstResponseMinutes !== null ? round((float) $averageFirstResponseMinutes, 1) : null,
                 'first_response_sla_rate' => $firstResponseSlaRate,
                 'average_resolution_minutes' => $averageResolutionMinutes,
-                'average_waiting_customer_minutes' => round((float) (clone $conversationBase)
-                    ->where('created_at', '>=', $startDate)
-                    ->avg('waiting_customer_minutes'), 1),
-                'average_waiting_internal_minutes' => round((float) (clone $conversationBase)
-                    ->where('created_at', '>=', $startDate)
-                    ->avg('waiting_internal_minutes'), 1),
+                'average_waiting_customer_minutes' => $averageWaitingCustomerMinutes,
+                'average_waiting_internal_minutes' => $averageWaitingInternalMinutes,
                 'reopened_conversations' => $reopenedConversations,
                 'bot_handoffs' => $botHandoffs,
                 'sla_overdue' => $slaOverdue,
@@ -1226,6 +1250,14 @@ class CrmInboxController extends Controller
 
         if ($message->direction !== CrmMessage::DIRECTION_OUTBOUND || $message->status !== 'failed') {
             return response()->json(['message' => 'Solo se pueden reintentar mensajes salientes fallidos.'], 422);
+        }
+        $successfulRetryExists = CrmMessage::query()
+            ->where('conversation_id', $conversation->id)
+            ->whereJsonContains('metadata->retry_of_message_id', $message->id)
+            ->whereNotIn('status', ['failed'])
+            ->exists();
+        if ($successfulRetryExists) {
+            return response()->json(['message' => 'Este mensaje ya fue reenviado correctamente.'], 409);
         }
 
         $metadata = $message->metadata ?? [];

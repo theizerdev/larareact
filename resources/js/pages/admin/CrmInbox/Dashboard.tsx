@@ -36,8 +36,8 @@ interface DashboardData {
         average_first_response_minutes: number | null;
         first_response_sla_rate: number | null;
         average_resolution_minutes: number | null;
-        average_waiting_customer_minutes: number;
-        average_waiting_internal_minutes: number;
+        average_waiting_customer_minutes: number | null;
+        average_waiting_internal_minutes: number | null;
         reopened_conversations: number;
         bot_handoffs: number;
         sla_overdue: number;
@@ -391,8 +391,8 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
                                 <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
                                     <span>Resolución promedio <strong className="block text-sm text-foreground">{data.metrics.average_resolution_minutes === null ? '—' : `${formatNumber(data.metrics.average_resolution_minutes)} min`}</strong></span>
                                     <span>Reaperturas <strong className="block text-sm text-foreground">{formatNumber(data.metrics.reopened_conversations)}</strong></span>
-                                    <span>Espera del cliente <strong className="block text-sm text-foreground">{formatNumber(data.metrics.average_waiting_customer_minutes)} min</strong></span>
-                                    <span>Espera interna <strong className="block text-sm text-foreground">{formatNumber(data.metrics.average_waiting_internal_minutes)} min</strong></span>
+                                    <span>Espera del cliente <strong className="block text-sm text-foreground">{data.metrics.average_waiting_customer_minutes === null ? '—' : `${formatNumber(data.metrics.average_waiting_customer_minutes)} min`}</strong></span>
+                                    <span>Espera interna <strong className="block text-sm text-foreground">{data.metrics.average_waiting_internal_minutes === null ? '—' : `${formatNumber(data.metrics.average_waiting_internal_minutes)} min`}</strong></span>
                                 </div>
                                 <div className="rounded-lg bg-muted/50 p-3">
                                     <p className="text-xs text-muted-foreground">Atendidos por agentes</p>

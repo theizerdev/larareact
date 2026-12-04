@@ -2316,6 +2316,11 @@ class CrmInboxTest extends TestCase
             ->assertJsonPath('message.status', 'sent')
             ->assertJsonPath('message.metadata.retry_of_message_id', $failedMessage->id);
 
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/messages/{$failedMessage->id}/retry")
+            ->assertStatus(409);
+
         $this->assertSame('failed', $failedMessage->fresh()->status);
         $this->assertSame(2, CrmMessage::where('conversation_id', $conversation->id)->count());
     }

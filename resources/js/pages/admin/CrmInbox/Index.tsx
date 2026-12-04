@@ -156,6 +156,7 @@ export default function CrmInboxIndex({
         };
     } | null>(null);
     const [decisionReason, setDecisionReason] = useState('');
+    const [bulkActionCompleted, setBulkActionCompleted] = useState(0);
     const [botEnabled, setBotEnabled] = useState(initialBotEnabled);
     const [slaConfigState, setSlaConfigState] = useState<CrmSlaConfig>(
         initialSlaConfig ?? { warning_minutes: 10, critical_minutes: 30 },
@@ -1100,9 +1101,12 @@ export default function CrmInboxIndex({
                 status?: ConversationStatus;
                 tag_id?: number;
             };
-            await handleBulkUpdate(decision.type === 'bulk-resolve'
+            const completed = await handleBulkUpdate(decision.type === 'bulk-resolve'
                 ? { ...payload, resolution_reason: reason }
                 : { ...payload, assignment_reason: reason });
+            if (completed) {
+                setBulkActionCompleted((value) => value + 1);
+            }
             return;
         }
 
@@ -1135,7 +1139,7 @@ export default function CrmInboxIndex({
                 payload,
             });
             setDecisionReason('');
-            return true;
+            return false;
         }
 
         const res = await fetch('/admin/crm-inbox/api/conversations/bulk-update', {
@@ -1653,6 +1657,7 @@ export default function CrmInboxIndex({
                             loading={loadingConversations}
                             onOpenNewChat={() => setNewChatOpen(true)}
                             onBulkUpdate={handleBulkUpdate}
+                            bulkActionCompleted={bulkActionCompleted}
                         />
                     </aside>
 

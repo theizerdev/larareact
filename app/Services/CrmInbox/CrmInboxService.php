@@ -522,13 +522,11 @@ class CrmInboxService
             $convUpdates['instance_name'] = $result['instance_name'];
         }
         $conversation->update($convUpdates);
-        if (! $isBot && $senderUserId !== null && in_array($conversation->workflow_status, [
-            CrmConversation::WORKFLOW_NEW,
-            CrmConversation::WORKFLOW_WAITING_CUSTOMER,
-        ], true)) {
+        if (! $isBot && $senderUserId !== null
+            && $conversation->workflow_status !== CrmConversation::WORKFLOW_WAITING_CUSTOMER) {
             $this->lifecycle->transition(
                 $conversation,
-                CrmConversation::WORKFLOW_IN_PROGRESS,
+                CrmConversation::WORKFLOW_WAITING_CUSTOMER,
                 $senderUserId,
                 null,
                 ['source' => 'agent_reply']

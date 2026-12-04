@@ -70,6 +70,7 @@ interface ConversationListProps {
     slaConfig?: CrmSlaConfig;
     loading: boolean;
     onOpenNewChat: () => void;
+    bulkActionCompleted: number;
     onBulkUpdate?: (payload: {
         conversation_ids: number[];
         action: 'assign' | 'status' | 'add_tag' | 'remove_tag';
@@ -103,12 +104,20 @@ export default function ConversationList({
     slaConfig = DEFAULT_SLA_CONFIG,
     loading,
     onOpenNewChat,
+    bulkActionCompleted,
     onBulkUpdate,
 }: ConversationListProps) {
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
     const [bulkMode, setBulkMode] = useState(false);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [bulkBusy, setBulkBusy] = useState(false);
+
+    useEffect(() => {
+        if (bulkActionCompleted > 0) {
+            setSelectedIds([]);
+            setBulkMode(false);
+        }
+    }, [bulkActionCompleted]);
 
     useEffect(() => {
         const timer = window.setInterval(() => {

@@ -1116,6 +1116,9 @@ export default function ChatPanel({
                             msg.direction === 'system' || msg.message_type === 'system_event';
                         const isNote = msg.direction === 'internal_note';
                         const isOutbound = msg.direction === 'outbound';
+                        const hasSuccessfulRetry = messages.some((candidate) =>
+                            candidate.metadata?.retry_of_message_id === msg.id && candidate.status !== 'failed',
+                        );
                         const mediaSrc =
                             msg.media_url ||
                             ((msg.metadata?.media_url_external as string | undefined) ?? null);
@@ -1486,9 +1489,11 @@ export default function ChatPanel({
                                         {isOutbound && msg.status === 'failed' && (
                                             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-300/40 bg-rose-500/10 px-2 py-1.5 text-[10px] text-rose-100">
                                                 <span className="min-w-0 flex-1 break-words">
-                                                    {String(msg.metadata?.error || 'No se pudo entregar el mensaje.')}
+                                                    {hasSuccessfulRetry
+                                                        ? 'Se reenvió correctamente; el mensaje fallido original se conserva en el historial.'
+                                                        : String(msg.metadata?.error || 'No se pudo entregar el mensaje.')}
                                                 </span>
-                                                {onRetryMessage && (
+                                                {onRetryMessage && !hasSuccessfulRetry && (
                                                     <Button
                                                         type="button"
                                                         size="sm"
