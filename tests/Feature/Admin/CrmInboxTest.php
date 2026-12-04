@@ -301,6 +301,17 @@ class CrmInboxTest extends TestCase
             $table->timestamps();
         });
 
+        Schema::create('orden_reparacion_historial', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('orden_id');
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->string('estado_anterior')->nullable();
+            $table->string('estado_nuevo')->nullable();
+            $table->text('comentario')->nullable();
+            $table->text('mensaje_whatsapp')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create('sales', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('empresa_id')->nullable();
@@ -1079,5 +1090,195 @@ class CrmInboxTest extends TestCase
             ->assertJsonPath('matched', true)
             ->assertJsonPath('source', 'welcome')
             ->assertJsonPath('action', 'welcome');
+    }
+
+    public function test_bot_approves_and_rejects_repair_budget_via_whatsapp(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'BUDGET_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        $ordenAprobar = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-2026-1001',
+            'cliente_nombre' => 'Elena',
+            'cliente_telefono' => '04121110001',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Xiaomi',
+            'modelo_nombre' => 'Redmi Note 13',
+            'estado_orden' => OrdenReparacion::ESTADO_CONFIRMACION_PRESUPUESTO,
+            'costo_estimado' => 75.00,
+            'fecha_recepcion' => now(),
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121110001',
+                'push_name' => 'Elena',
+                'message_id' => 'BUD_1',
+                'text' => 'APROBAR',
+            ],
+        ])->assertOk();
+
+        $this->assertSame(OrdenReparacion::ESTADO_EN_REPARACION, $ordenAprobar->fresh()->estado_orden);
+        $this->assertDatabaseHas('orden_reparacion_historial', [
+            'orden_id' => $ordenAprobar->id,
+            'estado_nuevo' => OrdenReparacion::ESTADO_EN_REPARACION,
+        ]);
+        $this->assertStringContainsString('APROBADO', $sentTexts[0]);
+
+        $ordenRechazar = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-2026-1002',
+            'cliente_nombre' => 'Marco',
+            'cliente_telefono' => '04122220002',
+            'tipo_dispositivo' => 'Laptop',
+            'marca_nombre' => 'HP',
+            'modelo_nombre' => 'Pavilion',
+            'estado_orden' => OrdenReparacion::ESTADO_CONFIRMACION_PRESUPUESTO,
+            'costo_estimado' => 180.00,
+            'fecha_recepcion' => now(),
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584122220002',
+                'push_name' => 'Marco',
+                'message_id' => 'BUD_2',
+                'text' => 'RECHAZAR muy caro',
+            ],
+        ])->assertOk();
+
+        $this->assertSame(OrdenReparacion::ESTADO_LISTO_SIN_SOLUCION, $ordenRechazar->fresh()->estado_orden);
+        $this->assertDatabaseHas('orden_reparacion_historial', [
+            'orden_id' => $ordenRechazar->id,
+            'estado_nuevo' => OrdenReparacion::ESTADO_LISTO_SIN_SOLUCION,
+        ]);
+        $this->assertStringContainsString('RECHAZADO', $sentTexts[1]);
+    }
+
+    public function test_bot_guided_lead_capture_saves_custom_fields_tags_and_pauses_bot(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'LEAD_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        // Paso 1: elige opción 5 (Solicitar cotización)
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584149990011',
+                'push_name' => 'Valeria',
+                'message_id' => 'LEAD_1',
+                'text' => '5',
+            ],
+        ])->assertOk();
+        $this->assertStringContainsString('marca y modelo', $sentTexts[0]);
+
+        // Paso 2: envía dispositivo
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584149990011',
+                'message_id' => 'LEAD_2',
+                'text' => 'Samsung S23 Ultra',
+            ],
+        ])->assertOk();
+        $this->assertStringContainsString('falla o servicio', $sentTexts[1]);
+
+        // Paso 3: envía falla
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584149990011',
+                'message_id' => 'LEAD_3',
+                'text' => 'Pantalla rota y no da imagen',
+            ],
+        ])->assertOk();
+
+        $contact = CrmContact::where('empresa_id', $this->empresa->id)->where('phone', '584149990011')->first();
+        $this->assertNotNull($contact);
+        $this->assertSame('Samsung S23 Ultra', $contact->custom_fields['cotizacion_dispositivo'] ?? null);
+        $this->assertSame('Pantalla rota y no da imagen', $contact->custom_fields['cotizacion_falla'] ?? null);
+
+        $conv = CrmConversation::where('contact_id', $contact->id)->first();
+        $this->assertTrue($conv->bot_paused);
+        $this->assertTrue($conv->tags->contains('name', 'Cotización'));
+        $this->assertDatabaseHas('crm_messages', [
+            'conversation_id' => $conv->id,
+            'direction' => 'internal_note',
+        ]);
+    }
+
+    public function test_system_repair_notification_records_in_crm_inbox_thread_without_resending_whatsapp(): void
+    {
+        Event::fake([CrmMessageSent::class]);
+
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->expects($this->never())->method('sendText');
+        $mockAdapter->expects($this->never())->method('sendMedia');
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        $msg = app(CrmInboxService::class)->recordSystemOutboundMessage(
+            $this->empresa->id,
+            $this->sucursal->id,
+            '04123339988',
+            'Tu orden #ORD-2026-5555 pasó a Listo para Entregar.',
+            'Roberto',
+            ['data' => ['key' => ['id' => 'SYS_MSG_1']]],
+            ['source' => 'reparacion_status', 'orden_id' => 5555, 'numero_orden' => 'ORD-2026-5555'],
+            $this->adminUser->id
+        );
+
+        $this->assertNotNull($msg);
+        $this->assertSame('outbound', $msg->direction);
+        $this->assertSame('SYS_MSG_1', $msg->external_message_id);
+        $this->assertTrue((bool) ($msg->metadata['is_system_notification'] ?? false));
+        $this->assertSame(0, $msg->conversation->unread_count);
+
+        Event::assertDispatched(CrmMessageSent::class);
     }
 }
