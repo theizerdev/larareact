@@ -8,15 +8,19 @@ use App\Events\CrmInbox\CrmMessageSent;
 use App\Events\CrmInbox\CrmMessageStatusUpdated;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
+use App\Models\CrmInbox\CrmBotRule;
+use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmMessage;
+use App\Models\CrmInbox\CrmTag;
 use App\Models\CrmInbox\CrmWebhook;
 use App\Models\CrmInbox\CrmWebhookDelivery;
 use App\Models\Empresa;
 use App\Models\OrdenReparacion;
 use App\Models\Pais;
 use App\Models\Sale;
+use App\Models\Servicio;
 use App\Models\Sucursal;
 use App\Models\User;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
@@ -50,6 +54,11 @@ class CrmInboxTest extends TestCase
 
         Artisan::call('migrate', [
             '--path' => 'database/migrations/2026_12_04_000001_create_crm_inbox_tables.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_04_000002_create_crm_bot_tables.php',
             '--force' => true,
         ]);
 
@@ -198,6 +207,18 @@ class CrmInboxTest extends TestCase
             $table->boolean('estado')->default(true);
             $table->integer('stock')->default(0);
             $table->integer('stock_minimo')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('servicios', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('empresa_id')->nullable();
+            $table->unsignedBigInteger('sucursal_id')->nullable();
+            $table->string('nombre');
+            $table->string('codigo')->nullable();
+            $table->text('descripcion')->nullable();
+            $table->decimal('precio', 12, 2)->default(0);
+            $table->boolean('estado')->default(true);
             $table->timestamps();
         });
 
@@ -778,5 +799,285 @@ class CrmInboxTest extends TestCase
                 && $ev->broadcastOn()[0]->name === $expectedChannel
                 && ($ev->broadcastWith()['conversation']['id'] ?? null) === $conversation->id;
         });
+    }
+
+    public function test_bot_sends_welcome_menu_and_responds_to_keyword_rules_and_off_hours(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'BOT_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        $tag = CrmTag::create([
+            'empresa_id' => $this->empresa->id,
+            'name' => 'Garantías',
+            'color' => '#8b5cf6',
+        ]);
+
+        $rule = CrmBotRule::create([
+            'empresa_id' => $this->empresa->id,
+            'name' => 'Garantía',
+            'keywords' => ['garantia', 'reclamo'],
+            'match_type' => 'contains',
+            'action_type' => 'reply',
+            'response_text' => 'Todas nuestras reparaciones incluyen 30 días de garantía.',
+            'assign_tag_id' => $tag->id,
+            'priority' => 5,
+            'is_active' => true,
+        ]);
+
+        // 1) Saludo dispara bienvenida con menú
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121010101',
+                'push_name' => 'Sofía',
+                'message_id' => 'BOT_IN_1',
+                'text' => 'Hola buenas tardes',
+            ],
+        ])->assertOk();
+
+        $this->assertCount(1, $sentTexts);
+        $this->assertStringContainsString('Estado de mi reparación', $sentTexts[0]);
+
+        // 2) Regla por palabra clave (sin tilde) dispara respuesta, etiqueta e incrementa hits
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121010101',
+                'message_id' => 'BOT_IN_2',
+                'text' => 'Consulta de garantía',
+            ],
+        ])->assertOk();
+
+        $this->assertCount(2, $sentTexts);
+        $this->assertStringContainsString('30 días de garantía', $sentTexts[1]);
+        $this->assertSame(1, $rule->fresh()->hits_count);
+
+        $conv = CrmConversation::where('empresa_id', $this->empresa->id)->first();
+        $this->assertTrue($conv->tags->contains('id', $tag->id));
+
+        // 3) Fuera de horario (ventana imposible 00:00..00:01) responde mensaje off_hours
+        CrmBotSetting::where('empresa_id', $this->empresa->id)->update([
+            'off_hours_enabled' => true,
+            'working_hours_start' => '00:00',
+            'working_hours_end' => '00:01',
+            'working_days' => [],
+            'off_hours_message' => 'Estamos cerrados ahora en {{empresa}}.',
+        ]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584121010101',
+                'message_id' => 'BOT_IN_3',
+                'text' => '¿Alguien disponible?',
+            ],
+        ])->assertOk();
+
+        $this->assertCount(3, $sentTexts);
+        $this->assertStringContainsString('Estamos cerrados ahora', $sentTexts[2]);
+    }
+
+    public function test_bot_handles_fixsale_repair_status_catalog_search_and_human_handoff(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'BOT_FX_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-2026-0777',
+            'cliente_nombre' => 'Diego',
+            'cliente_telefono' => '04128889900',
+            'tipo_dispositivo' => 'Smartphone',
+            'marca_nombre' => 'Apple',
+            'modelo_nombre' => 'iPhone 13',
+            'estado_orden' => 'listo_reparado',
+            'costo_estimado' => 95.00,
+            'saldo_restante' => 35.00,
+            'fecha_recepcion' => now(),
+        ]);
+
+        Servicio::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'nombre' => 'Cambio de pantalla iPhone 13',
+            'codigo' => 'SRV-IP13',
+            'precio' => 89.99,
+            'estado' => true,
+        ]);
+
+        // Opción 1 -> tracking real de reparación
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584128889900',
+                'push_name' => 'Diego',
+                'message_id' => 'FX_IN_1',
+                'text' => '1',
+            ],
+        ])->assertOk();
+
+        $this->assertStringContainsString('ORD-2026-0777', $sentTexts[0]);
+        $this->assertStringContainsString('/reparacion/', $sentTexts[0]);
+
+        // Opción 2 -> pasa a estado awaiting_catalog_query, luego busca "pantalla"
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584128889900',
+                'message_id' => 'FX_IN_2',
+                'text' => '2',
+            ],
+        ])->assertOk();
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584128889900',
+                'message_id' => 'FX_IN_3',
+                'text' => 'pantalla',
+            ],
+        ])->assertOk();
+
+        $this->assertStringContainsString('Cambio de pantalla iPhone 13', $sentTexts[2]);
+        $this->assertStringContainsString('89.99', $sentTexts[2]);
+
+        // Opción 4 -> handoff humano: pausa el bot, crea nota interna y etiqueta Atención Humana
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584128889900',
+                'message_id' => 'FX_IN_4',
+                'text' => '4',
+            ],
+        ])->assertOk();
+
+        $conv = CrmConversation::where('empresa_id', $this->empresa->id)->first();
+        $this->assertTrue($conv->bot_paused);
+        $this->assertTrue($conv->tags->contains('name', 'Atención Humana'));
+        $this->assertDatabaseHas('crm_messages', [
+            'conversation_id' => $conv->id,
+            'direction' => 'internal_note',
+        ]);
+    }
+
+    public function test_human_reply_auto_pauses_bot_and_respects_anti_spam_limit(): void
+    {
+        $botCallCount = 0;
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function () use (&$botCallCount) {
+            $botCallCount++;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'AUTO_' . $botCallCount,
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'human_pause_minutes' => 120,
+            'reply_cooldown_seconds' => 0,
+        ]));
+
+        // Primer mensaje lo responde el bot (count = 1)
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584145550000',
+                'message_id' => 'PAUSE_1',
+                'text' => 'Hola',
+            ],
+        ])->assertOk();
+        $this->assertSame(1, $botCallCount);
+
+        // Agente humano responde en el chat (count = 2) -> pausa automática del bot
+        $conv = CrmConversation::where('empresa_id', $this->empresa->id)->first();
+        app(CrmInboxService::class)->sendMessage($conv, 'Te atiendo personalmente', $this->adminUser->id);
+        $this->assertSame(2, $botCallCount);
+        $this->assertTrue($conv->fresh()->isBotPausedNow());
+
+        // Nuevo mensaje entrante mientras está pausado -> el bot NO responde (count sigue en 2)
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584145550000',
+                'message_id' => 'PAUSE_2',
+                'text' => 'Gracias',
+            ],
+        ])->assertOk();
+        $this->assertSame(2, $botCallCount);
+    }
+
+    public function test_bot_simulator_returns_decision_without_sending_whatsapp(): void
+    {
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->expects($this->never())->method('sendText');
+        $mockAdapter->expects($this->never())->method('sendMedia');
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+        ]));
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson('/admin/crm-inbox/api/bot/simulate', [
+                'message' => 'hola',
+            ])
+            ->assertOk()
+            ->assertJsonPath('matched', true)
+            ->assertJsonPath('source', 'welcome')
+            ->assertJsonPath('action', 'welcome');
     }
 }

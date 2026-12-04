@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
+use App\Models\CrmInbox\CrmBotRule;
+use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmMessage;
@@ -76,6 +78,16 @@ class CrmInboxController extends Controller
         $empresa = Empresa::find($empresaId);
         $empresaNombre = $empresa?->nombre_comercial ?: ($empresa?->razon_social ?: config('app.name', 'FixSale'));
 
+        $botEnabled = false;
+        try {
+            $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+            if (Schema::connection($conn)->hasTable('crm_bot_settings')) {
+                $botEnabled = (bool) CrmBotSetting::resolveFor($empresaId)?->is_enabled;
+            }
+        } catch (\Throwable) {
+            $botEnabled = false;
+        }
+
         return Inertia::render('admin/CrmInbox/Index', [
             'agents' => $agents,
             'sucursales' => $sucursales,
@@ -84,6 +96,7 @@ class CrmInboxController extends Controller
             'whatsappTemplates' => $whatsappTemplates,
             'empresaNombre' => $empresaNombre,
             'empresaId' => $empresaId,
+            'botEnabled' => $botEnabled,
             'canManageIntegrations' => Gate::allows('crm_inbox.manage'),
             'availableScopes' => CrmApiKey::AVAILABLE_SCOPES,
             'availableEvents' => CrmWebhook::AVAILABLE_EVENTS,
@@ -267,14 +280,27 @@ class CrmInboxController extends Controller
             'tag_ids' => ['nullable', 'array'],
             'tag_ids.*' => ['integer'],
             'mark_read' => ['nullable', 'boolean'],
+            'bot_paused' => ['nullable', 'boolean'],
         ]);
 
         $updates = [];
         if (array_key_exists('status', $validated)) {
             $updates['status'] = $validated['status'];
+            if ($validated['status'] === CrmConversation::STATUS_RESOLVED) {
+                $updates['bot_paused'] = false;
+                $updates['bot_paused_until'] = null;
+                $updates['bot_state'] = null;
+            }
         }
         if (array_key_exists('assigned_user_id', $validated)) {
             $updates['assigned_user_id'] = $validated['assigned_user_id'];
+        }
+        if (array_key_exists('bot_paused', $validated)) {
+            $updates['bot_paused'] = (bool) $validated['bot_paused'];
+            if (! $validated['bot_paused']) {
+                $updates['bot_paused_until'] = null;
+                $updates['bot_state'] = null;
+            }
         }
         if (! empty($validated['mark_read'])) {
             $updates['unread_count'] = 0;
@@ -598,6 +624,162 @@ class CrmInboxController extends Controller
             ->get();
 
         return response()->json(['deliveries' => $deliveries]);
+    }
+
+    public function getBotConfig(Request $request): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+        $sucursalId = $request->filled('sucursal_id') ? $request->integer('sucursal_id') : null;
+
+        $setting = CrmBotSetting::query()
+            ->where('empresa_id', $empresaId)
+            ->when($sucursalId !== null, fn ($q) => $q->where('sucursal_id', $sucursalId), fn ($q) => $q->whereNull('sucursal_id'))
+            ->first();
+
+        $rules = CrmBotRule::query()
+            ->with(['tag:id,name,color', 'assignedUser:id,name'])
+            ->where('empresa_id', $empresaId)
+            ->orderBy('priority')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'setting' => $setting ? $setting->toArray() : CrmBotSetting::defaultsForEmpresa($empresaId, $sucursalId),
+            'rules' => $rules,
+        ]);
+    }
+
+    public function saveBotConfig(Request $request): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+
+        $validated = $request->validate([
+            'sucursal_id' => ['nullable', 'integer'],
+            'is_enabled' => ['required', 'boolean'],
+            'bot_name' => ['required', 'string', 'max:80'],
+            'welcome_message' => ['nullable', 'string', 'max:2000'],
+            'welcome_cooldown_hours' => ['required', 'integer', 'min:1', 'max:720'],
+            'off_hours_enabled' => ['required', 'boolean'],
+            'off_hours_message' => ['nullable', 'string', 'max:2000'],
+            'working_hours_start' => ['required', 'string', 'size:5'],
+            'working_hours_end' => ['required', 'string', 'size:5'],
+            'working_days' => ['nullable', 'array'],
+            'working_days.*' => ['integer', 'min:1', 'max:7'],
+            'fallback_enabled' => ['required', 'boolean'],
+            'fallback_message' => ['nullable', 'string', 'max:2000'],
+            'handoff_message' => ['nullable', 'string', 'max:2000'],
+            'human_pause_minutes' => ['required', 'integer', 'min:5', 'max:10080'],
+            'max_bot_replies_per_hour' => ['required', 'integer', 'min:1', 'max:200'],
+            'reply_cooldown_seconds' => ['required', 'integer', 'min:0', 'max:300'],
+            'menu_options' => ['nullable', 'array', 'max:10'],
+            'menu_options.*.key' => ['required', 'string', 'max:10'],
+            'menu_options.*.label' => ['required', 'string', 'max:120'],
+            'menu_options.*.action_type' => ['required', 'string', 'in:' . implode(',', CrmBotRule::ACTION_TYPES)],
+            'menu_options.*.response_text' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $sucursalId = $validated['sucursal_id'] ?? null;
+
+        $setting = CrmBotSetting::updateOrCreate(
+            ['empresa_id' => $empresaId, 'sucursal_id' => $sucursalId],
+            collect($validated)->except(['sucursal_id'])->all()
+        );
+
+        return response()->json([
+            'ok' => true,
+            'setting' => $setting->fresh(),
+        ]);
+    }
+
+    public function storeBotRule(Request $request): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+
+        $validated = $request->validate([
+            'sucursal_id' => ['nullable', 'integer'],
+            'name' => ['required', 'string', 'max:120'],
+            'keywords' => ['required', 'array', 'min:1'],
+            'keywords.*' => ['string', 'max:120'],
+            'match_type' => ['required', 'string', 'in:' . implode(',', CrmBotRule::MATCH_TYPES)],
+            'action_type' => ['required', 'string', 'in:' . implode(',', CrmBotRule::ACTION_TYPES)],
+            'response_text' => ['nullable', 'string', 'max:4000'],
+            'assign_tag_id' => ['nullable', 'integer'],
+            'assign_user_id' => ['nullable', 'integer'],
+            'priority' => ['nullable', 'integer', 'min:1', 'max:999'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        $rule = CrmBotRule::create([
+            'empresa_id' => $empresaId,
+            'sucursal_id' => $validated['sucursal_id'] ?? null,
+            'name' => trim($validated['name']),
+            'keywords' => array_values(array_filter(array_map('trim', $validated['keywords']))),
+            'match_type' => $validated['match_type'],
+            'action_type' => $validated['action_type'],
+            'response_text' => $validated['response_text'] ?? null,
+            'assign_tag_id' => $validated['assign_tag_id'] ?? null,
+            'assign_user_id' => $validated['assign_user_id'] ?? null,
+            'priority' => (int) ($validated['priority'] ?? 10),
+            'is_active' => (bool) ($validated['is_active'] ?? true),
+        ]);
+
+        return response()->json(['ok' => true, 'rule' => $rule->load(['tag:id,name,color', 'assignedUser:id,name'])], 201);
+    }
+
+    public function updateBotRule(Request $request, CrmBotRule $rule): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $rule->empresa_id);
+
+        $validated = $request->validate([
+            'name' => ['sometimes', 'string', 'max:120'],
+            'keywords' => ['sometimes', 'array', 'min:1'],
+            'keywords.*' => ['string', 'max:120'],
+            'match_type' => ['sometimes', 'string', 'in:' . implode(',', CrmBotRule::MATCH_TYPES)],
+            'action_type' => ['sometimes', 'string', 'in:' . implode(',', CrmBotRule::ACTION_TYPES)],
+            'response_text' => ['nullable', 'string', 'max:4000'],
+            'assign_tag_id' => ['nullable', 'integer'],
+            'assign_user_id' => ['nullable', 'integer'],
+            'priority' => ['sometimes', 'integer', 'min:1', 'max:999'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+
+        if (isset($validated['keywords'])) {
+            $validated['keywords'] = array_values(array_filter(array_map('trim', $validated['keywords'])));
+        }
+
+        $rule->update($validated);
+
+        return response()->json(['ok' => true, 'rule' => $rule->fresh(['tag:id,name,color', 'assignedUser:id,name'])]);
+    }
+
+    public function destroyBotRule(Request $request, CrmBotRule $rule): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $rule->empresa_id);
+        $rule->delete();
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function simulateBot(Request $request): JsonResponse
+    {
+        $empresaId = $this->resolveEmpresaId($request);
+
+        $validated = $request->validate([
+            'message' => ['required', 'string', 'max:2000'],
+            'sucursal_id' => ['nullable', 'integer'],
+            'phone' => ['nullable', 'string', 'max:32'],
+            'bot_state' => ['nullable', 'string', 'max:64'],
+        ]);
+
+        $result = app(\App\Services\CrmInbox\Bot\CrmBotService::class)->simulate(
+            $empresaId,
+            $validated['sucursal_id'] ?? null,
+            (string) $validated['message'],
+            $validated['phone'] ?? null,
+            $validated['bot_state'] ?? null,
+        );
+
+        return response()->json($result);
     }
 
     private function resolveEmpresaId(Request $request): int

@@ -36,4 +36,13 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::post('/webhooks/{webhook}/test', [CrmInboxController::class, 'testWebhook'])->name('webhooks.test');
         Route::get('/webhooks/{webhook}/deliveries', [CrmInboxController::class, 'webhookDeliveries'])->name('webhooks.deliveries');
     });
+
+    Route::middleware('can:crm_inbox.manage')->prefix('api/bot')->name('bot.')->group(function () {
+        Route::get('/config', [CrmInboxController::class, 'getBotConfig'])->name('config');
+        Route::put('/config', [CrmInboxController::class, 'saveBotConfig'])->name('config.save');
+        Route::post('/rules', [CrmInboxController::class, 'storeBotRule'])->name('rules.store');
+        Route::put('/rules/{rule}', [CrmInboxController::class, 'updateBotRule'])->name('rules.update');
+        Route::delete('/rules/{rule}', [CrmInboxController::class, 'destroyBotRule'])->name('rules.destroy');
+        Route::post('/simulate', [CrmInboxController::class, 'simulateBot'])->name('simulate');
+    });
 });

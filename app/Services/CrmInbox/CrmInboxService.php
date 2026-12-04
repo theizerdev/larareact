@@ -8,6 +8,7 @@ use App\Events\CrmInbox\CrmMessageSent;
 use App\Events\CrmInbox\CrmMessageStatusUpdated;
 use App\Jobs\DispatchCrmWebhookJob;
 use App\Models\Cliente;
+use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
 use App\Models\CrmInbox\CrmMessage;
@@ -178,6 +179,12 @@ class CrmInboxService
                 'created_at' => $message->created_at?->toIso8601String(),
             ],
         ]);
+
+        try {
+            app(\App\Services\CrmInbox\Bot\CrmBotService::class)->handleInboundMessage($conversation, $message);
+        } catch (\Throwable $e) {
+            Log::warning('CRMInbox bot error: ' . $e->getMessage());
+        }
 
         return $message;
     }
@@ -375,6 +382,14 @@ class CrmInboxService
             );
         }
 
+        $isBot = ! empty($options['is_bot']);
+        $metadata = array_filter([
+            'error' => $result['error'] ?? null,
+            'media_url_external' => ($storedMediaPath === null && $channelMediaTarget) ? $channelMediaTarget : null,
+            'is_bot' => $isBot ? true : null,
+            'bot_meta' => $isBot ? ($options['bot_meta'] ?? null) : null,
+        ]);
+
         $message = CrmMessage::create([
             'conversation_id' => $conversation->id,
             'whatsapp_message_id' => $result['whatsapp_message_id'] ?? null,
@@ -387,10 +402,7 @@ class CrmInboxService
             'media_mime' => $mediaMime,
             'media_filename' => $mediaFilename,
             'status' => $result['status'] ?? 'sent',
-            'metadata' => array_filter([
-                'error' => $result['error'] ?? null,
-                'media_url_external' => ($storedMediaPath === null && $channelMediaTarget) ? $channelMediaTarget : null,
-            ]),
+            'metadata' => $metadata !== [] ? $metadata : null,
         ]);
 
         $preview = $this->buildPreviewText($mediaType, $interpolatedBody, $mediaFilename);
@@ -400,6 +412,23 @@ class CrmInboxService
         ];
         if ($senderUserId) {
             $convUpdates['unread_count'] = 0;
+        }
+        // Si responde un agente humano (no bot), pausar automáticamente el bot para evitar respuestas cruzadas
+        if (! $isBot && $senderUserId !== null) {
+            $pauseMinutes = 720;
+            try {
+                $conn = config('database.default') === 'sqlite' ? 'sqlite' : 'landlord';
+                if (Schema::connection($conn)->hasTable('crm_bot_settings')) {
+                    $botSetting = CrmBotSetting::resolveFor($conversation->empresa_id, $conversation->sucursal_id);
+                    if ($botSetting) {
+                        $pauseMinutes = max(5, (int) $botSetting->human_pause_minutes);
+                    }
+                }
+            } catch (\Throwable) {
+                $pauseMinutes = 720;
+            }
+            $convUpdates['bot_paused_until'] = now()->addMinutes($pauseMinutes);
+            $convUpdates['bot_state'] = null;
         }
         if (empty($conversation->instance_name) && ! empty($result['instance_name'])) {
             $convUpdates['instance_name'] = $result['instance_name'];

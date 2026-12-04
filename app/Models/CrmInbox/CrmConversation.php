@@ -27,6 +27,13 @@ class CrmConversation extends CrmInboxModel
         'unread_count',
         'last_message_preview',
         'last_message_at',
+        'bot_paused',
+        'bot_paused_until',
+        'bot_state',
+        'bot_last_replied_at',
+        'bot_welcome_sent_at',
+        'bot_replies_hour_count',
+        'bot_replies_hour_reset_at',
     ];
 
     protected function casts(): array
@@ -34,7 +41,22 @@ class CrmConversation extends CrmInboxModel
         return [
             'unread_count' => 'integer',
             'last_message_at' => 'datetime',
+            'bot_paused' => 'boolean',
+            'bot_paused_until' => 'datetime',
+            'bot_last_replied_at' => 'datetime',
+            'bot_welcome_sent_at' => 'datetime',
+            'bot_replies_hour_count' => 'integer',
+            'bot_replies_hour_reset_at' => 'datetime',
         ];
+    }
+
+    public function isBotPausedNow(): bool
+    {
+        if ($this->bot_paused) {
+            return true;
+        }
+
+        return $this->bot_paused_until !== null && $this->bot_paused_until->isFuture();
     }
 
     public function contact(): BelongsTo

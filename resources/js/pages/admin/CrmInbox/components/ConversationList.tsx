@@ -201,6 +201,11 @@ export default function ConversationList({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    {conv.bot_paused && (
+                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                                            Asesor
+                                        </span>
+                                    )}
                                     {conv.assigned_user && (
                                         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                             {conv.assigned_user.name}

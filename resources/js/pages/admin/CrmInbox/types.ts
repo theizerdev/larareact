@@ -57,6 +57,9 @@ export interface CrmConversation {
     last_message_preview: string | null;
     last_message_at: string | null;
     updated_at: string;
+    bot_paused?: boolean;
+    bot_paused_until?: string | null;
+    bot_state?: string | null;
     contact: CrmContact;
     tags: CrmTag[];
     assigned_user: { id: number; name: string } | null;
@@ -127,6 +130,73 @@ export interface FixSaleWhatsAppTemplate {
     nombre: string;
     categoria: string | null;
     contenido: string;
+}
+
+export type BotActionType =
+    | 'reply'
+    | 'repair_status'
+    | 'catalog_search'
+    | 'branch_info'
+    | 'handoff_human';
+
+export type BotMatchType = 'contains' | 'exact' | 'starts_with' | 'regex';
+
+export interface CrmBotMenuOption {
+    key: string;
+    label: string;
+    action_type: BotActionType;
+    response_text?: string;
+}
+
+export interface CrmBotSettingRecord {
+    id?: number;
+    empresa_id: number;
+    sucursal_id: number | null;
+    is_enabled: boolean;
+    bot_name: string;
+    welcome_message: string;
+    welcome_cooldown_hours: number;
+    off_hours_enabled: boolean;
+    off_hours_message: string;
+    working_hours_start: string;
+    working_hours_end: string;
+    working_days: number[];
+    fallback_enabled: boolean;
+    fallback_message: string;
+    handoff_message: string;
+    human_pause_minutes: number;
+    max_bot_replies_per_hour: number;
+    reply_cooldown_seconds: number;
+    menu_options: CrmBotMenuOption[];
+}
+
+export interface CrmBotRuleRecord {
+    id: number;
+    empresa_id: number;
+    sucursal_id: number | null;
+    name: string;
+    keywords: string[];
+    match_type: BotMatchType;
+    action_type: BotActionType;
+    response_text: string | null;
+    assign_tag_id: number | null;
+    assign_user_id: number | null;
+    priority: number;
+    is_active: boolean;
+    hits_count: number;
+    tag?: CrmTag | null;
+    assigned_user?: { id: number; name: string } | null;
+}
+
+export interface CrmBotSimulationResult {
+    matched: boolean;
+    bot_enabled: boolean;
+    reply: string | null;
+    source: string | null;
+    action: string | null;
+    next_state: string | null;
+    pause_bot: boolean;
+    internal_note: string | null;
 }
 
 export interface CrmApiKeyRecord {

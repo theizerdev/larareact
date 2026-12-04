@@ -1,5 +1,5 @@
 import { Head, Link } from '@inertiajs/react';
-import { KeyRound, MessageSquare, Radio, Smartphone, Wifi, WifiOff } from 'lucide-react';
+import { Bot, KeyRound, MessageSquare, Radio, Smartphone, Wifi, WifiOff } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Breadcrumbs } from '@/components/breadcrumbs';
@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { getEcho, type RealtimeStatus } from '@/lib/echo';
+import BotConfigModal from './components/BotConfigModal';
 import ChatPanel from './components/ChatPanel';
 import ContactContextPanel from './components/ContactContextPanel';
 import ConversationList from './components/ConversationList';
@@ -51,6 +52,7 @@ interface CrmInboxIndexProps {
     whatsappTemplates?: FixSaleWhatsAppTemplate[];
     empresaNombre?: string;
     empresaId: number;
+    botEnabled?: boolean;
     canManageIntegrations: boolean;
     availableScopes: string[];
     availableEvents: string[];
@@ -66,6 +68,7 @@ export default function CrmInboxIndex({
     whatsappTemplates = [],
     empresaNombre = 'FixSale',
     empresaId,
+    botEnabled: initialBotEnabled = false,
     canManageIntegrations,
     availableScopes,
     availableEvents,
@@ -103,6 +106,8 @@ export default function CrmInboxIndex({
     const [sending, setSending] = useState(false);
 
     const [integrationsOpen, setIntegrationsOpen] = useState(false);
+    const [botModalOpen, setBotModalOpen] = useState(false);
+    const [botEnabled, setBotEnabled] = useState(initialBotEnabled);
     const [newChatOpen, setNewChatOpen] = useState(false);
     const [newChatPhone, setNewChatPhone] = useState('');
     const [newChatName, setNewChatName] = useState('');
@@ -384,6 +389,7 @@ export default function CrmInboxIndex({
         status?: ConversationStatus;
         assigned_user_id?: number | null;
         tag_ids?: number[];
+        bot_paused?: boolean;
     }) => {
         if (!selectedConversation) return;
         const res = await fetch(`/admin/crm-inbox/api/conversations/${selectedConversation.id}`, {
@@ -594,15 +600,29 @@ export default function CrmInboxIndex({
                         </Link>
 
                         {canManageIntegrations && (
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                className="bg-white/15 hover:bg-white/25 text-white border border-white/20 gap-1.5 h-8 text-xs"
-                                onClick={() => setIntegrationsOpen(true)}
-                            >
-                                <KeyRound className="size-3.5" />
-                                API Keys & Webhooks
-                            </Button>
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="bg-white/15 hover:bg-white/25 text-white border border-white/20 gap-1.5 h-8 text-xs"
+                                    onClick={() => setBotModalOpen(true)}
+                                >
+                                    <Bot className="size-3.5" />
+                                    Bot & Reglas
+                                    <span
+                                        className={`size-2 rounded-full ${botEnabled ? 'bg-emerald-300' : 'bg-slate-300/60'}`}
+                                    />
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="bg-white/15 hover:bg-white/25 text-white border border-white/20 gap-1.5 h-8 text-xs"
+                                    onClick={() => setIntegrationsOpen(true)}
+                                >
+                                    <KeyRound className="size-3.5" />
+                                    API Keys & Webhooks
+                                </Button>
+                            </>
                         )}
                     </div>
                 </ModuleHeader>
@@ -733,15 +753,26 @@ export default function CrmInboxIndex({
 
             {/* Modal Integraciones */}
             {canManageIntegrations && (
-                <IntegrationsModal
-                    open={integrationsOpen}
-                    onOpenChange={setIntegrationsOpen}
-                    sucursales={sucursales}
-                    availableScopes={availableScopes}
-                    availableEvents={availableEvents}
-                    baseUrl={baseUrl}
-                    csrfToken={csrfToken}
-                />
+                <>
+                    <BotConfigModal
+                        open={botModalOpen}
+                        onOpenChange={setBotModalOpen}
+                        sucursales={sucursales}
+                        tags={tags}
+                        agents={agents}
+                        csrfToken={csrfToken}
+                        onBotStatusChanged={setBotEnabled}
+                    />
+                    <IntegrationsModal
+                        open={integrationsOpen}
+                        onOpenChange={setIntegrationsOpen}
+                        sucursales={sucursales}
+                        availableScopes={availableScopes}
+                        availableEvents={availableEvents}
+                        baseUrl={baseUrl}
+                        csrfToken={csrfToken}
+                    />
+                </>
             )}
         </>
     );

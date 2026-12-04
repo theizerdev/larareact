@@ -1,10 +1,12 @@
 import {
+    Bot,
     Check,
     CheckCheck,
     Clock,
     Download,
     FileText,
     Paperclip,
+    PauseCircle,
     Send,
     StickyNote,
     Tag as TagIcon,
@@ -59,6 +61,7 @@ interface ChatPanelProps {
         status?: ConversationStatus;
         assigned_user_id?: number | null;
         tag_ids?: number[];
+        bot_paused?: boolean;
     }) => Promise<void>;
 }
 
@@ -182,6 +185,11 @@ export default function ChatPanel({
     }
 
     const activeTagIds = conversation.tags?.map((t) => t.id) ?? [];
+    const isBotPaused = Boolean(
+        conversation.bot_paused ||
+            (conversation.bot_paused_until &&
+                new Date(conversation.bot_paused_until).getTime() > Date.now()),
+    );
 
     const toggleTag = (tagId: number) => {
         const nextIds = activeTagIds.includes(tagId)
@@ -211,6 +219,36 @@ export default function ChatPanel({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                        type="button"
+                        variant={isBotPaused ? 'outline' : 'secondary'}
+                        size="sm"
+                        onClick={() => onUpdateConversation({ bot_paused: !isBotPaused })}
+                        className={cn(
+                            'h-8 gap-1.5 text-xs',
+                            isBotPaused
+                                ? 'border-amber-500/50 text-amber-600 dark:text-amber-400'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25',
+                        )}
+                        title={
+                            isBotPaused
+                                ? 'Bot pausado para este chat. Haz clic para reactivarlo.'
+                                : 'Bot activo en este chat. Haz clic para pausarlo.'
+                        }
+                    >
+                        {isBotPaused ? (
+                            <>
+                                <PauseCircle className="size-3.5" />
+                                Bot pausado
+                            </>
+                        ) : (
+                            <>
+                                <Bot className="size-3.5" />
+                                Bot activo
+                            </>
+                        )}
+                    </Button>
+
                     <Select
                         value={conversation.assigned_user_id ? String(conversation.assigned_user_id) : 'unassigned'}
                         onValueChange={(v) =>
@@ -338,7 +376,14 @@ export default function ChatPanel({
                                         </div>
                                     )}
 
-                                    {!isNote && isOutbound && msg.sender?.name && (
+                                    {!isNote && isOutbound && Boolean(msg.metadata?.is_bot) && (
+                                        <div className="flex items-center gap-1 text-[10px] font-semibold opacity-90">
+                                            <Bot className="size-3" />
+                                            <span>Bot Automático</span>
+                                        </div>
+                                    )}
+
+                                    {!isNote && isOutbound && !msg.metadata?.is_bot && msg.sender?.name && (
                                         <div className="text-[10px] font-semibold opacity-80">
                                             {msg.sender.name}
                                         </div>

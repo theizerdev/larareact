@@ -3,6 +3,8 @@
 namespace App\Providers;
 
 use App\Services\CrmInbox\Adapters\NeonizeChannelAdapter;
+use App\Services\CrmInbox\Bot\Contracts\BotEngineInterface;
+use App\Services\CrmInbox\Bot\RuleBasedBotEngine;
 use App\Services\CrmInbox\Contracts\ChannelAdapterInterface;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
@@ -27,6 +29,7 @@ class AppServiceProvider extends ServiceProvider
         ]);
 
         $this->app->bind(ChannelAdapterInterface::class, NeonizeChannelAdapter::class);
+        $this->app->bind(BotEngineInterface::class, RuleBasedBotEngine::class);
     }
 
     /**
