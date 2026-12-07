@@ -41,6 +41,51 @@ class SaleController extends Controller
         return '$';
     }
 
+    private function resolveCrmBotDraftItem(CrmBotDraft $draft, array $item, int $quantity): ?array
+    {
+        if (($item['type'] ?? null) === 'producto') {
+            $product = Producto::withoutGlobalScopes()
+                ->where('empresa_id', $draft->empresa_id)
+                ->when($draft->sucursal_id, fn ($query) => $query->where('sucursal_id', $draft->sucursal_id))
+                ->where('estado', true)
+                ->find($item['id'] ?? 0);
+            if (! $product || ($product->usa_inventario && (int) $product->stock < $quantity)) {
+                return null;
+            }
+
+            return [
+                'id' => $product->id,
+                'tipo' => 'producto',
+                'nombre' => $product->nombre_variante ?: $product->sku,
+                'codigo' => $product->sku ?? "PRD-{$product->id}",
+                'precio' => (float) $product->precio_venta,
+                'stock' => $product->usa_inventario ? (int) $product->stock : null,
+            ];
+        }
+
+        if (($item['type'] ?? null) === 'servicio') {
+            $service = Servicio::withoutGlobalScopes()
+                ->where('empresa_id', $draft->empresa_id)
+                ->when($draft->sucursal_id, fn ($query) => $query->where('sucursal_id', $draft->sucursal_id))
+                ->where('estado', true)
+                ->find($item['id'] ?? 0);
+            if (! $service) {
+                return null;
+            }
+
+            return [
+                'id' => $service->id,
+                'tipo' => 'servicio',
+                'nombre' => $service->nombre,
+                'codigo' => $service->codigo ?? "SRV-{$service->id}",
+                'precio' => (float) $service->precio,
+                'stock' => null,
+            ];
+        }
+
+        return null;
+    }
+
     public function terminal(Request $request, CashRegisterService $cashService, EmployeeService $employeeService)
     {
         $crmBotDraft = null;
@@ -48,52 +93,37 @@ class SaleController extends Controller
             $draft = CrmBotDraft::query()
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->where('type', 'sale')
-                ->where('status', 'draft')
+                ->where('status', 'attended')
                 ->findOrFail($request->integer('crm_bot_draft_id'));
             $payload = $draft->payload ?? [];
-            $item = $payload['item'] ?? [];
-            $quantity = max(1, (int) ($payload['quantity'] ?? 1));
-            $catalogItem = null;
-
-            if (($item['type'] ?? null) === 'producto') {
-                $product = Producto::withoutGlobalScopes()
-                    ->where('empresa_id', $draft->empresa_id)
-                    ->where('estado', true)
-                    ->find($item['id'] ?? 0);
-                if ($product && (! $product->usa_inventario || (int) $product->stock >= $quantity)) {
-                    $catalogItem = [
-                        'id' => $product->id,
-                        'tipo' => 'producto',
-                        'nombre' => $product->nombre_variante ?: $product->sku,
-                        'codigo' => $product->sku ?? "PRD-{$product->id}",
-                        'precio' => (float) $product->precio_venta,
-                        'stock' => $product->usa_inventario ? (int) $product->stock : null,
-                    ];
-                }
-            } elseif (($item['type'] ?? null) === 'servicio') {
-                $service = Servicio::withoutGlobalScopes()
-                    ->where('empresa_id', $draft->empresa_id)
-                    ->where('estado', true)
-                    ->find($item['id'] ?? 0);
-                if ($service) {
-                    $catalogItem = [
-                        'id' => $service->id,
-                        'tipo' => 'servicio',
-                        'nombre' => $service->nombre,
-                        'codigo' => $service->codigo ?? "SRV-{$service->id}",
-                        'precio' => (float) $service->precio,
-                        'stock' => null,
-                    ];
-                }
+            $draftLines = $payload['items'] ?? [];
+            $items = [];
+            foreach ($draftLines as $line) {
+                $quantity = max(1, (int) ($line['quantity'] ?? 0));
+                $catalogItem = $this->resolveCrmBotDraftItem($draft, $line['item'] ?? [], $quantity);
+                abort_if($catalogItem === null, 409, 'Un producto o servicio del borrador ya no está disponible en la cantidad solicitada.');
+                $items[] = $catalogItem + ['cantidad' => $quantity];
             }
+            abort_if($items === [], 409, 'El borrador no contiene artículos disponibles.');
 
-            abort_if($catalogItem === null, 409, 'El producto o servicio del borrador ya no está disponible en la cantidad solicitada.');
+            $phoneDigits = preg_replace('/\D/', '', (string) ($payload['customer_phone'] ?? '')) ?: '';
+            $lastPhoneDigits = strlen($phoneDigits) > 10 ? substr($phoneDigits, -10) : $phoneDigits;
+            $cliente = null;
+            if (strlen($lastPhoneDigits) >= 7) {
+                $cliente = Cliente::withoutGlobalScopes()
+                    ->where('empresa_id', $draft->empresa_id)
+                    ->where(function ($query) use ($phoneDigits, $lastPhoneDigits) {
+                        $query->where('telefono', 'like', "%{$lastPhoneDigits}%")
+                            ->orWhere('telefono', 'like', "%{$phoneDigits}%");
+                    })
+                    ->first(['id', 'nombre']);
+            }
 
             $crmBotDraft = [
                 'id' => $draft->id,
-                'cliente_nombre' => $payload['customer_name'] ?? null,
-                'item' => $catalogItem,
-                'cantidad' => $quantity,
+                'cliente_id' => $cliente?->id,
+                'cliente_nombre' => $cliente?->nombre ?? ($payload['customer_name'] ?? null),
+                'items' => $items,
             ];
         }
 
@@ -284,20 +314,22 @@ class SaleController extends Controller
             $crmBotDraft = CrmBotDraft::query()
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->where('type', 'sale')
-                ->where('status', 'draft')
+                ->where('status', 'attended')
                 ->findOrFail((int) $validated['crm_bot_draft_id']);
 
-            $draftItem = $crmBotDraft->payload['item'] ?? [];
-            $draftQuantity = (int) ($crmBotDraft->payload['quantity'] ?? 0);
-            $isIncluded = collect($validated['items'])->contains(fn (array $saleItem) =>
-                ($saleItem['concepto_tipo'] ?? null) === ($draftItem['type'] ?? null)
-                && (int) ($saleItem['itemable_id'] ?? 0) === (int) ($draftItem['id'] ?? 0)
-                && (int) ($saleItem['cantidad'] ?? 0) >= $draftQuantity
-            );
-            if (! $isIncluded) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'crm_bot_draft_id' => 'El artículo del borrador debe estar incluido en la venta.',
-                ]);
+            foreach (($crmBotDraft->payload['items'] ?? []) as $draftLine) {
+                $draftItem = $draftLine['item'] ?? [];
+                $draftQuantity = (int) ($draftLine['quantity'] ?? 0);
+                $isIncluded = collect($validated['items'])->contains(fn (array $saleItem) =>
+                    ($saleItem['concepto_tipo'] ?? null) === ($draftItem['type'] ?? null)
+                    && (int) ($saleItem['itemable_id'] ?? 0) === (int) ($draftItem['id'] ?? 0)
+                    && (int) ($saleItem['cantidad'] ?? 0) >= $draftQuantity
+                );
+                if (! $isIncluded) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'crm_bot_draft_id' => 'Todos los artículos del borrador deben estar incluidos en la venta.',
+                    ]);
+                }
             }
         }
 

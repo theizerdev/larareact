@@ -1568,11 +1568,17 @@ class CrmInboxController extends Controller
         $this->authorizeEmpresa($request, $draft->empresa_id);
 
         $validated = $request->validate([
-            'status' => ['required', 'in:draft,no_show,cancelled'],
+            'status' => ['required', 'in:draft,attended,no_show,cancelled'],
         ]);
 
-        if ($draft->status === 'converted') {
-            return response()->json(['message' => 'Un borrador convertido no se puede modificar.'], 409);
+        $allowedStatuses = match ($draft->status) {
+            'draft' => ['attended', 'no_show', 'cancelled'],
+            'attended' => ['draft', 'no_show', 'cancelled'],
+            'no_show' => ['draft', 'cancelled'],
+            default => [],
+        };
+        if (! in_array($validated['status'], $allowedStatuses, true)) {
+            return response()->json(['message' => 'Ese cambio de estado no está permitido para el borrador.'], 409);
         }
 
         $draft->update([

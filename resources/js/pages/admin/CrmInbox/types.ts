@@ -198,7 +198,7 @@ export interface FixSaleContextData {
 export interface CrmBotDraft {
     id: number;
     type: 'sale' | 'repair';
-    status: 'draft' | 'no_show' | 'cancelled' | 'converted';
+    status: 'draft' | 'attended' | 'no_show' | 'cancelled' | 'converted';
     payload: Record<string, unknown>;
     converted_record_id: number | null;
     created_at: string;

@@ -8,7 +8,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (! Schema::hasTable('crm_bot_settings')) {
+        if (! Schema::hasTable('crm_bot_settings') || ! Schema::hasColumn('crm_bot_settings', 'menu_options')) {
             return;
         }
 
@@ -16,7 +16,11 @@ return new class extends Migration
             $options = is_array($setting->menu_options)
                 ? $setting->menu_options
                 : json_decode((string) $setting->menu_options, true);
-            if (! is_array($options) || count($options) >= 10) {
+            if (
+                ! is_array($options)
+                || count($options) >= 10
+                || collect($options)->contains(fn ($option) => ! is_array($option))
+            ) {
                 continue;
             }
             if (collect($options)->contains(fn ($option) => ($option['action_type'] ?? null) === 'sale_draft')) {

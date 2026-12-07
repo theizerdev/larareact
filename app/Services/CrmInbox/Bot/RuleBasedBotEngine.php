@@ -38,6 +38,7 @@ class RuleBasedBotEngine implements BotEngineInterface
                 'awaiting_sale_query',
                 'awaiting_sale_selection',
                 'awaiting_sale_quantity',
+                'awaiting_sale_add_more',
                 'awaiting_sale_confirmation',
                 'awaiting_repair_draft_confirmation',
             ], true)
@@ -50,6 +51,7 @@ class RuleBasedBotEngine implements BotEngineInterface
                     'crm_bot_sale_candidates' => null,
                     'crm_bot_sale_item' => null,
                     'crm_bot_sale_quantity' => null,
+                    'crm_bot_sale_items' => [],
                 ],
             );
         }
@@ -112,6 +114,10 @@ class RuleBasedBotEngine implements BotEngineInterface
 
         if ($conversation->bot_state === 'awaiting_sale_quantity') {
             return $this->buildSaleDraftQuantityDecision($conversation, $rawText);
+        }
+
+        if ($conversation->bot_state === 'awaiting_sale_add_more') {
+            return $this->buildSaleDraftAddMoreDecision($conversation, $rawText);
         }
 
         if ($conversation->bot_state === 'awaiting_sale_confirmation') {
@@ -851,6 +857,12 @@ class RuleBasedBotEngine implements BotEngineInterface
             nextState: 'awaiting_sale_query',
             assignTagId: $assignTagId,
             assignUserId: $assignUserId,
+            contactCustomFieldsMerge: [
+                'crm_bot_sale_candidates' => null,
+                'crm_bot_sale_item' => null,
+                'crm_bot_sale_quantity' => null,
+                'crm_bot_sale_items' => [],
+            ],
         );
     }
 
@@ -918,14 +930,71 @@ class RuleBasedBotEngine implements BotEngineInterface
             );
         }
 
-        $subtotal = round((float) $item['price'] * $quantity, 2);
+        $items = $conversation->contact?->custom_fields['crm_bot_sale_items'] ?? [];
+        $items = is_array($items) ? $items : [];
+        $items[] = ['item' => $item, 'quantity' => $quantity];
 
         return $this->makeDecision(
-            reply: "Resumen de la pre-venta:\n• {$item['name']} × {$quantity}\n• Subtotal estimado (impuestos se calculan en POS): {$item['currency']}{$subtotal}\n\n¿Confirmas guardar este borrador? Responde *SI* o *NO*.",
+            reply: '¿Deseas agregar otro producto o servicio? Responde *SI* para añadirlo o *NO* para revisar el borrador.',
             source: 'state_sale_quantity',
             action: 'sale_draft',
+            nextState: 'awaiting_sale_add_more',
+            contactCustomFieldsMerge: [
+                'crm_bot_sale_items' => $items,
+                'crm_bot_sale_item' => null,
+                'crm_bot_sale_quantity' => null,
+            ],
+        );
+    }
+
+    private function buildSaleDraftAddMoreDecision(CrmConversation $conversation, string $answer): array
+    {
+        $normalized = $this->normalizeText($answer);
+        if (in_array($normalized, ['si', '1', 'agregar', 'agregar otro'], true)) {
+            return $this->makeDecision(
+                reply: '¿Qué otro producto o servicio deseas incluir?',
+                source: 'state_sale_add_more',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_query',
+            );
+        }
+
+        if (! in_array($normalized, ['no', '2', 'confirmar', 'listo'], true)) {
+            return $this->makeDecision(
+                reply: 'Responde *SI* para agregar otro artículo o *NO* para revisar la pre-venta.',
+                source: 'state_sale_add_more',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_add_more',
+            );
+        }
+
+        $items = $conversation->contact?->custom_fields['crm_bot_sale_items'] ?? [];
+        if (! is_array($items) || $items === []) {
+            return $this->makeDecision(
+                reply: 'No hay artículos en la pre-venta. Escribe el nombre de un producto o servicio para comenzar.',
+                source: 'state_sale_add_more',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_query',
+            );
+        }
+
+        $subtotal = array_sum(array_map(
+            fn (array $line) => (float) ($line['item']['price'] ?? 0) * (int) ($line['quantity'] ?? 0),
+            $items,
+        ));
+        $lines = array_map(
+            fn (array $line) => '• ' . ($line['item']['name'] ?? 'Artículo') . ' × ' . (int) ($line['quantity'] ?? 0),
+            $items,
+        );
+        $currency = $items[0]['item']['currency'] ?? '$';
+
+        return $this->makeDecision(
+            reply: "Resumen de la pre-venta:\n" . implode("\n", $lines)
+                . "\n• Subtotal estimado (impuestos se calculan en POS): {$currency}" . number_format($subtotal, 2)
+                . "\n\n¿Confirmas guardar este borrador? Responde *SI* o *NO*.",
+            source: 'state_sale_add_more',
+            action: 'sale_draft',
             nextState: 'awaiting_sale_confirmation',
-            contactCustomFieldsMerge: ['crm_bot_sale_quantity' => $quantity],
         );
     }
 
@@ -941,6 +1010,7 @@ class RuleBasedBotEngine implements BotEngineInterface
                     'crm_bot_sale_candidates' => null,
                     'crm_bot_sale_item' => null,
                     'crm_bot_sale_quantity' => null,
+                    'crm_bot_sale_items' => [],
                 ],
             );
         }
@@ -954,21 +1024,56 @@ class RuleBasedBotEngine implements BotEngineInterface
             );
         }
 
-        $item = $conversation->contact?->custom_fields['crm_bot_sale_item'] ?? null;
-        $quantity = (int) ($conversation->contact?->custom_fields['crm_bot_sale_quantity'] ?? 0);
-        $freshItem = is_array($item) ? $this->findCurrentCatalogItem($conversation, $item) : null;
-        if ($freshItem === null || $quantity < 1 || ($freshItem['stock'] !== null && $freshItem['stock'] < $quantity)) {
+        $requestedItems = $conversation->contact?->custom_fields['crm_bot_sale_items'] ?? [];
+        if (! is_array($requestedItems) || $requestedItems === []) {
             return $this->makeDecision(
-                reply: 'Ese artículo ya no está disponible en la cantidad solicitada. No guardé el borrador; consulta nuevamente el catálogo.',
+                reply: 'No hay artículos para guardar. Escribe *preventa* para comenzar de nuevo.',
                 source: 'state_sale_confirmation',
                 action: 'sale_draft',
             );
         }
 
+        $groupedItems = collect($requestedItems)
+            ->filter(fn ($line) => is_array($line) && is_array($line['item'] ?? null))
+            ->groupBy(fn (array $line) => ($line['item']['type'] ?? '') . ':' . (int) ($line['item']['id'] ?? 0))
+            ->map(fn ($lines) => [
+                'item' => $lines->first()['item'],
+                'quantity' => (int) $lines->sum(fn ($line) => (int) ($line['quantity'] ?? 0)),
+            ])
+            ->values();
+        $confirmedItems = [];
+        foreach ($groupedItems as $line) {
+            $freshItem = $this->findCurrentCatalogItem($conversation, $line['item']);
+            if (
+                $freshItem === null
+                || $line['quantity'] < 1
+                || ($freshItem['stock'] !== null && $freshItem['stock'] < $line['quantity'])
+            ) {
+                return $this->makeDecision(
+                    reply: 'Un artículo ya no está disponible en la cantidad solicitada. No guardé el borrador; consulta nuevamente el catálogo.',
+                    source: 'state_sale_confirmation',
+                    action: 'sale_draft',
+                );
+            }
+            $confirmedItems[] = [
+                'item' => $freshItem,
+                'quantity' => $line['quantity'],
+                'subtotal' => round((float) $freshItem['price'] * $line['quantity'], 2),
+            ];
+        }
+
+        if ($confirmedItems === []) {
+            return $this->makeDecision(
+                reply: 'No pude validar los artículos de la pre-venta. No guardé el borrador.',
+                source: 'state_sale_confirmation',
+                action: 'sale_draft',
+            );
+        }
+
+        $subtotal = round(array_sum(array_column($confirmedItems, 'subtotal')), 2);
         $payload = [
-            'item' => $freshItem,
-            'quantity' => $quantity,
-            'subtotal' => round((float) $freshItem['price'] * $quantity, 2),
+            'items' => $confirmedItems,
+            'subtotal' => $subtotal,
             'customer_name' => $conversation->contact?->name,
             'customer_phone' => $conversation->contact?->phone,
         ];
@@ -978,12 +1083,16 @@ class RuleBasedBotEngine implements BotEngineInterface
             source: 'state_sale_confirmation',
             action: 'sale_draft',
             assignTagName: 'Pre-venta',
-            internalNote: "🛍️ Pre-venta en borrador:\n• {$freshItem['name']} × {$quantity}\n• Total estimado: {$freshItem['currency']}{$payload['subtotal']}",
+            internalNote: "🛍️ Pre-venta en borrador:\n• " . implode("\n• ", array_map(
+                fn (array $line) => "{$line['item']['name']} × {$line['quantity']}",
+                $confirmedItems,
+            )) . "\n• Subtotal estimado (impuestos se calculan en POS): {$confirmedItems[0]['item']['currency']}{$payload['subtotal']}",
             crmDraft: ['type' => 'sale', 'payload' => $payload],
             contactCustomFieldsMerge: [
                 'crm_bot_sale_candidates' => null,
                 'crm_bot_sale_item' => null,
                 'crm_bot_sale_quantity' => null,
+                'crm_bot_sale_items' => [],
             ],
         );
     }
@@ -1055,6 +1164,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         if (Schema::hasTable('servicios')) {
             $items = Servicio::withoutGlobalScopes()
                 ->where('empresa_id', $empresaId)
+                ->when($conversation->sucursal_id, fn ($builder) => $builder->where('sucursal_id', $conversation->sucursal_id))
                 ->where('estado', true)
                 ->where(function ($builder) use ($query) {
                     $builder->where('nombre', 'like', "%{$query}%")
@@ -1081,6 +1191,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         ) {
             $items = array_merge($items, Producto::withoutGlobalScopes()
                 ->where('empresa_id', $empresaId)
+                ->when($conversation->sucursal_id, fn ($builder) => $builder->where('sucursal_id', $conversation->sucursal_id))
                 ->where('estado', true)
                 ->where(function ($builder) use ($query) {
                     $builder->where('nombre_variante', 'like', "%{$query}%")
@@ -1112,6 +1223,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         ) {
             $product = Producto::withoutGlobalScopes()
                 ->where('empresa_id', $conversation->empresa_id)
+                ->when($conversation->sucursal_id, fn ($builder) => $builder->where('sucursal_id', $conversation->sucursal_id))
                 ->where('estado', true)
                 ->find($item['id'] ?? 0);
             if (! $product) {
@@ -1131,6 +1243,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         if (($item['type'] ?? null) === 'servicio' && Schema::hasTable('servicios')) {
             $service = Servicio::withoutGlobalScopes()
                 ->where('empresa_id', $conversation->empresa_id)
+                ->when($conversation->sucursal_id, fn ($builder) => $builder->where('sucursal_id', $conversation->sucursal_id))
                 ->where('estado', true)
                 ->find($item['id'] ?? 0);
             if (! $service) {
@@ -1153,7 +1266,8 @@ class RuleBasedBotEngine implements BotEngineInterface
     private function isLeadCaptureIntent(string $normalized): bool
     {
         $phrases = [
-            'cotizar', 'cotizacion', 'quiero reparar', 'necesito reparar',
+            'cotizar', 'cotizacion', 'preorden', 'pre-orden', 'pre orden',
+            'quiero reparar', 'necesito reparar', 'agendar reparacion', 'agendar servicio',
             'pantalla rota', 'no enciende', 'no carga', 'se mojo', 'presupuesto para',
         ];
 
@@ -1170,7 +1284,7 @@ class RuleBasedBotEngine implements BotEngineInterface
     {
         return Str::contains($normalized, [
             'preventa', 'pre-venta', 'pre venta', 'quiero comprar', 'quiero reservar',
-            'reservar producto', 'apartar producto', 'comprar producto',
+            'reservar producto', 'apartar producto', 'quiero apartar', 'comprar producto',
         ]);
     }
 

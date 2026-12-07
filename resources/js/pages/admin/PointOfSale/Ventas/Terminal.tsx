@@ -159,9 +159,9 @@ interface Props {
     empresa?: EmpresaData | null;
     crmBotDraft?: {
         id: number;
+        cliente_id: number | null;
         cliente_nombre: string | null;
-        item: { id: number; tipo: 'producto' | 'servicio'; nombre: string; codigo: string; precio: number; stock: number | null };
-        cantidad: number;
+        items: Array<{ id: number; tipo: 'producto' | 'servicio'; nombre: string; codigo: string; precio: number; stock: number | null; cantidad: number }>;
     } | null;
 }
 
@@ -474,19 +474,19 @@ export default function Terminal({
         {
             id: 1,
             name: 'Ticket 1',
-            cart: crmBotDraft ? [{
-                id: `crm-bot-draft-${crmBotDraft.id}`,
-                itemable_id: crmBotDraft.item.id,
-                concepto_tipo: crmBotDraft.item.tipo,
-                tipo: crmBotDraft.item.tipo,
-                nombre: crmBotDraft.item.nombre,
-                codigo: crmBotDraft.item.codigo,
-                precio_unitario: crmBotDraft.item.precio,
-                precio_normal: crmBotDraft.item.precio,
-                cantidad: crmBotDraft.cantidad,
-                stock: crmBotDraft.item.stock,
-            }] : [],
-            clienteId: null,
+            cart: crmBotDraft ? crmBotDraft.items.map((item, index) => ({
+                id: `crm-bot-draft-${crmBotDraft.id}-${index}`,
+                itemable_id: item.id,
+                concepto_tipo: item.tipo,
+                tipo: item.tipo,
+                nombre: item.nombre,
+                codigo: item.codigo,
+                precio_unitario: item.precio,
+                precio_normal: item.precio,
+                cantidad: item.cantidad,
+                stock: item.stock,
+            })) : [],
+            clienteId: crmBotDraft?.cliente_id ?? null,
             clienteNombre: crmBotDraft?.cliente_nombre || 'Cliente General',
             empleadoId: initialEmpleadoId,
             empleadoNombre: initialEmpleadoNombre,

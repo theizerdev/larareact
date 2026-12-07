@@ -1652,6 +1652,21 @@ class CrmInboxTest extends TestCase
             'is_enabled' => true,
             'reply_cooldown_seconds' => 0,
         ]));
+        Schema::table('productos', function (Blueprint $table) {
+            $table->string('nombre_variante')->nullable();
+            $table->string('sku')->nullable();
+            $table->decimal('precio_venta', 12, 2)->default(0);
+        });
+        $product = \App\Models\Producto::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'nombre_variante' => 'Batería de repuesto',
+            'sku' => 'BAT-001',
+            'precio_venta' => 20.00,
+            'usa_inventario' => true,
+            'stock' => 5,
+            'estado' => true,
+        ]);
         Servicio::create([
             'empresa_id' => $this->empresa->id,
             'sucursal_id' => $this->sucursal->id,
@@ -1660,13 +1675,26 @@ class CrmInboxTest extends TestCase
             'precio' => 45.00,
             'estado' => true,
         ]);
+        Servicio::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'nombre' => 'Cambio de pantalla',
+            'codigo' => 'SRV-SCR',
+            'precio' => 89.99,
+            'estado' => true,
+        ]);
 
         foreach ([
             ['SALE_DRAFT_1', 'quiero una preventa'],
             ['SALE_DRAFT_2', 'batería'],
-            ['SALE_DRAFT_3', '1'],
+            ['SALE_DRAFT_3', '2'],
             ['SALE_DRAFT_4', '2'],
             ['SALE_DRAFT_5', 'si'],
+            ['SALE_DRAFT_6', 'pantalla'],
+            ['SALE_DRAFT_7', '1'],
+            ['SALE_DRAFT_8', '1'],
+            ['SALE_DRAFT_9', 'no'],
+            ['SALE_DRAFT_10', 'si'],
         ] as [$messageId, $text]) {
             $this->postJson('/api/whatsapp/webhook', [
                 'event' => 'inbound_message',
@@ -1680,7 +1708,7 @@ class CrmInboxTest extends TestCase
             ])->assertOk();
         }
 
-        $this->assertCount(5, $sentTexts);
+        $this->assertCount(10, $sentTexts);
         $this->assertStringContainsString('Guardé tu *pre-venta como borrador*', end($sentTexts));
 
         $contact = CrmContact::where('empresa_id', $this->empresa->id)
@@ -1690,8 +1718,11 @@ class CrmInboxTest extends TestCase
 
         $this->assertSame('sale', $draft->type);
         $this->assertSame('draft', $draft->status);
-        $this->assertSame(2, $draft->payload['quantity']);
-        $this->assertEquals(90.0, (float) $draft->payload['subtotal']);
+        $this->assertCount(2, $draft->payload['items']);
+        $this->assertSame('producto', $draft->payload['items'][0]['item']['type']);
+        $this->assertSame(2, $draft->payload['items'][0]['quantity']);
+        $this->assertEquals(129.99, (float) $draft->payload['subtotal']);
+        $this->assertSame(5.0, (float) $product->fresh()->stock);
         $this->assertSame(0, Sale::where('empresa_id', $this->empresa->id)->count());
         $this->assertStringContainsString('No se realizó ningún cobro', end($sentTexts));
 
@@ -1699,6 +1730,14 @@ class CrmInboxTest extends TestCase
             ->patchJson("/admin/crm-inbox/api/bot-drafts/{$draft->id}/status", ['status' => 'no_show'])
             ->assertOk()
             ->assertJsonPath('draft.status', 'no_show');
+        $this->assertSame(0, Sale::where('empresa_id', $this->empresa->id)->count());
+
+        $this->patchJson("/admin/crm-inbox/api/bot-drafts/{$draft->id}/status", ['status' => 'draft'])
+            ->assertOk()
+            ->assertJsonPath('draft.status', 'draft');
+        $this->patchJson("/admin/crm-inbox/api/bot-drafts/{$draft->id}/status", ['status' => 'attended'])
+            ->assertOk()
+            ->assertJsonPath('draft.status', 'attended');
         $this->assertSame(0, Sale::where('empresa_id', $this->empresa->id)->count());
     }
 

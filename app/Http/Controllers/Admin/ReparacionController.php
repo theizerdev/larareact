@@ -619,7 +619,7 @@ class ReparacionController extends Controller
                 ->where('empresa_id', $empresaId)
                 ->where('contact_id', $request->integer('crm_contact_id'))
                 ->where('type', 'repair')
-                ->where('status', 'draft')
+                ->where('status', 'attended')
                 ->findOrFail($request->integer('crm_bot_draft_id'));
             $draftPayload = $draft->payload ?? [];
             $prefill['crm_bot_draft_id'] = $draft->id;
@@ -917,7 +917,7 @@ class ReparacionController extends Controller
                 ->where('empresa_id', $empresaId)
                 ->where('contact_id', (int) ($validated['crm_contact_id'] ?? 0))
                 ->where('type', 'repair')
-                ->where('status', 'draft')
+                ->where('status', 'attended')
                 ->findOrFail((int) $validated['crm_bot_draft_id']);
             unset($validated['crm_bot_draft_id']);
         }

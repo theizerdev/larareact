@@ -438,9 +438,10 @@ export default function ContactContextPanel({
         }
     };
 
-    const handleBotDraftStatus = async (draft: CrmBotDraft, status: 'draft' | 'no_show' | 'cancelled') => {
+    const handleBotDraftStatus = async (draft: CrmBotDraft, status: 'draft' | 'attended' | 'no_show' | 'cancelled') => {
         setDraftBusyId(draft.id);
         setDraftError(null);
+
         try {
             const token = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement | null)?.content ?? '';
             const response = await fetch(`/admin/crm-inbox/api/bot-drafts/${draft.id}/status`, {
@@ -453,9 +454,11 @@ export default function ContactContextPanel({
                 body: JSON.stringify({ status }),
             });
             const result = await response.json();
+
             if (!response.ok) {
                 throw new Error(result.message || 'No se pudo actualizar el borrador.');
             }
+
             await onRefreshContext();
         } catch (error) {
             setDraftError(error instanceof Error ? error.message : 'No se pudo actualizar el borrador.');
@@ -693,14 +696,17 @@ export default function ContactContextPanel({
                                             Borradores del bot
                                         </h4>
                                         {fixSaleContext?.bot_drafts?.map((draft) => {
-                                            const item = draft.payload.item as Record<string, unknown> | undefined;
+                                            const items = Array.isArray(draft.payload.items)
+                                                ? draft.payload.items as Array<{ item?: Record<string, unknown>; quantity?: number }>
+                                                : [];
                                             const statusLabel = {
                                                 draft: 'Borrador',
+                                                attended: 'Asistió',
                                                 no_show: 'No asistió',
                                                 cancelled: 'Cancelado',
                                                 converted: 'Convertido',
                                             }[draft.status];
-                                            const canOpen = draft.status === 'draft';
+                                            const canOpen = draft.status === 'attended';
                                             const draftHref = draft.type === 'sale'
                                                 ? `/admin/ventas/terminal?crm_bot_draft_id=${draft.id}`
                                                 : `/admin/reparaciones/create?crm_contact_id=${contact.id}&crm_conversation_id=${conversationId ?? ''}&crm_bot_draft_id=${draft.id}`;
@@ -716,12 +722,18 @@ export default function ContactContextPanel({
                                                         </Badge>
                                                     </div>
                                                     {draft.type === 'sale' ? (
-                                                        <p className="text-xs text-muted-foreground">
-                                                            {String(item?.name ?? 'Artículo')} × {String(draft.payload.quantity ?? 1)}
-                                                            {' — '}{String(item?.currency ?? currencySymbol)}
-                                                            {Number(draft.payload.subtotal ?? 0).toFixed(2)}
-                                                            <span className="block text-[10px]">Subtotal estimado; impuestos se calculan en POS.</span>
-                                                        </p>
+                                                        <div className="space-y-1 text-xs text-muted-foreground">
+                                                            {items.map((line, index) => (
+                                                                <p key={`${String(line.item?.id ?? index)}-${index}`}>
+                                                                    {String(line.item?.name ?? 'Artículo')} × {Number(line.quantity ?? 0)}
+                                                                </p>
+                                                            ))}
+                                                            <p>
+                                                                Subtotal estimado: {String(items[0]?.item?.currency ?? currencySymbol)}
+                                                                {Number(draft.payload.subtotal ?? 0).toFixed(2)}
+                                                            </p>
+                                                            <p className="text-[10px]">Impuestos se calculan en POS.</p>
+                                                        </div>
                                                     ) : (
                                                         <div className="space-y-1 text-xs">
                                                             <p><span className="font-medium">Equipo:</span> {String(draft.payload.device ?? '')}</p>
@@ -748,6 +760,15 @@ export default function ContactContextPanel({
                                                                     variant="outline"
                                                                     className="h-7 text-[11px]"
                                                                     disabled={draftBusyId === draft.id}
+                                                                    onClick={() => handleBotDraftStatus(draft, 'attended')}
+                                                                >
+                                                                    Confirmar asistencia
+                                                                </Button>
+                                                                <Button
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    className="h-7 text-[11px]"
+                                                                    disabled={draftBusyId === draft.id}
                                                                     onClick={() => handleBotDraftStatus(draft, 'no_show')}
                                                                 >
                                                                     Marcar no asistió
@@ -762,6 +783,17 @@ export default function ContactContextPanel({
                                                                     Cancelar
                                                                 </Button>
                                                             </>
+                                                        )}
+                                                        {draft.status === 'attended' && (
+                                                            <Button
+                                                                size="sm"
+                                                                variant="outline"
+                                                                className="h-7 text-[11px]"
+                                                                disabled={draftBusyId === draft.id}
+                                                                onClick={() => handleBotDraftStatus(draft, 'no_show')}
+                                                            >
+                                                                Marcar no asistió
+                                                            </Button>
                                                         )}
                                                         {draft.status === 'no_show' && (
                                                             <Button
