@@ -146,11 +146,13 @@ function CollapsibleNavItem({
 }: {
     title: string;
     icon: React.ComponentType<any>;
-    items: { title: string; href: string; badgeDot?: boolean; badgeLabel?: string }[];
+    items: { title: string; href: string; badgeDot?: boolean; badgeLabel?: string; translate?: boolean }[];
     collapsed: boolean;
 }) {
     const { url } = usePage();
     const { __ } = useTranslate();
+    const itemTitle = (item: { title: string; translate?: boolean }) =>
+        item.translate === false ? item.title : __(item.title);
 
     const allHrefs = items.map((i) => i.href);
     const checkActive = (itemHref: string) => {
@@ -214,7 +216,7 @@ function CollapsibleNavItem({
                                     checkActive(item.href) ? 'text-primary font-semibold' : 'text-sidebar-foreground/80'
                                 )}
                             >
-                                <span>{__(item.title)}</span>
+                                <span>{itemTitle(item)}</span>
                                 {item.badgeDot && (
                                     <span className="inline-flex h-2 w-2 rounded-full bg-amber-500 shrink-0" />
                                 )}
@@ -268,7 +270,7 @@ function CollapsibleNavItem({
                                         : 'text-sidebar-foreground/60 hover:text-sidebar-accent-foreground'
                                 )}
                             >
-                                <span>{__(item.title)}</span>
+                                <span>{itemTitle(item)}</span>
                                 {item.badgeDot && (
                                     <span
                                         className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 shrink-0"
@@ -522,16 +524,15 @@ export default function AdminSaasLayout({
                                     const canManageCrm = isAdmin || hasPermission('whatsapp.manage') || hasPermission('integrations.edit');
                                     const canOpenWhatsApp = isAdmin || hasPermission('whatsapp.access') || hasPermission('whatsapp.view') || hasPermission('whatsapp.manage');
                                     const crmItems = [
-                                        {
-                                            title: 'Bandeja de Chats',
-                                            href: '/admin/crm-inbox',
-                                        },
                                         ...(canManageCrm ? [
-                                            { title: 'Dashboard de Métricas', href: '/admin/crm-inbox/dashboard' },
-                                            { title: 'Configuración', href: '/admin/crm-inbox/config' },
+                                            { title: 'Dashboard', href: '/admin/crm-inbox/dashboard', translate: false },
+                                        ] : []),
+                                        { title: 'Bandeja', href: '/admin/crm-inbox', translate: false },
+                                        ...(canManageCrm ? [
+                                            { title: 'Configuración', href: '/admin/crm-inbox/config', translate: false },
                                         ] : []),
                                         ...(canOpenWhatsApp ? [
-                                            { title: 'Apertura / Líneas WhatsApp', href: '/admin/integrations/whatsapp' },
+                                            { title: 'Líneas conectadas', href: '/admin/integrations/whatsapp', translate: false },
                                         ] : []),
                                     ];
 

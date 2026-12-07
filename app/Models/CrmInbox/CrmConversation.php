@@ -69,6 +69,8 @@ class CrmConversation extends CrmInboxModel
         'last_message_at',
         'last_customer_message_at',
         'last_agent_reply_at',
+        'last_sla_warning_for',
+        'last_sla_critical_for',
         'bot_paused',
         'bot_paused_until',
         'bot_state',
@@ -76,6 +78,7 @@ class CrmConversation extends CrmInboxModel
         'bot_welcome_sent_at',
         'bot_replies_hour_count',
         'bot_replies_hour_reset_at',
+        'bot_fallback_count',
     ];
 
     protected function casts(): array
@@ -85,6 +88,8 @@ class CrmConversation extends CrmInboxModel
             'last_message_at' => 'datetime',
             'last_customer_message_at' => 'datetime',
             'last_agent_reply_at' => 'datetime',
+            'last_sla_warning_for' => 'datetime',
+            'last_sla_critical_for' => 'datetime',
             'workflow_status_entered_at' => 'datetime',
             'resolved_at' => 'datetime',
             'first_customer_message_at' => 'datetime',
@@ -99,6 +104,7 @@ class CrmConversation extends CrmInboxModel
             'bot_welcome_sent_at' => 'datetime',
             'bot_replies_hour_count' => 'integer',
             'bot_replies_hour_reset_at' => 'datetime',
+            'bot_fallback_count' => 'integer',
         ];
     }
 
@@ -139,5 +145,10 @@ class CrmConversation extends CrmInboxModel
     public function scheduledMessages(): HasMany
     {
         return $this->hasMany(CrmScheduledMessage::class, 'conversation_id');
+    }
+
+    public function tasks(): HasMany
+    {
+        return $this->hasMany(CrmConversationTask::class, 'conversation_id');
     }
 }

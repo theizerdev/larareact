@@ -9,6 +9,8 @@ use App\Models\CrmInbox\CrmBotRule;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
+use App\Models\CrmInbox\CrmConversationEvent;
+use App\Models\CrmInbox\CrmConversationTask;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmQuickReply;
 use App\Models\CrmInbox\CrmScheduledMessage;
@@ -47,6 +49,7 @@ class CrmInboxController extends Controller
             'initialData' => $this->getDashboardData($this->resolveEmpresaId($request), $period, $followupService),
             'initialPeriod' => $period,
             'empresaId' => $this->resolveEmpresaId($request),
+            'canAccessWhatsapp' => Gate::allows('whatsapp.access'),
         ]);
     }
 
@@ -133,6 +136,20 @@ class CrmInboxController extends Controller
             ->where('event_type', 'bot_handoff')
             ->where('created_at', '>=', $startDate)
             ->where('created_at', '<=', $now)
+            ->count();
+        $botMessageMetadata = CrmMessage::query()
+            ->join('crm_conversations', 'crm_conversations.id', '=', 'crm_messages.conversation_id')
+            ->where('crm_conversations.empresa_id', $empresaId)
+            ->where('crm_messages.direction', CrmMessage::DIRECTION_OUTBOUND)
+            ->where('crm_messages.created_at', '>=', $startDate)
+            ->where('crm_messages.created_at', '<=', $now)
+            ->whereNotNull('crm_messages.metadata')
+            ->get(['crm_messages.metadata']);
+        $botReplies = $botMessageMetadata
+            ->filter(fn (CrmMessage $message) => (bool) ($message->metadata['is_bot'] ?? false))
+            ->count();
+        $botFallbacks = $botMessageMetadata
+            ->filter(fn (CrmMessage $message) => ($message->metadata['bot_meta']['source'] ?? null) === 'fallback')
             ->count();
         $reopenedConversations = DB::table('crm_conversation_events')
             ->where('empresa_id', $empresaId)
@@ -227,14 +244,90 @@ class CrmInboxController extends Controller
 
         $branches = Sucursal::withoutGlobalScopes()
             ->where('empresa_id', $empresaId)
-            ->get(['id', 'nombre', 'whatsapp_status', 'whatsapp_phone', 'whatsapp_active']);
+            ->get([
+                'id',
+                'nombre',
+                'whatsapp_status',
+                'whatsapp_phone',
+                'whatsapp_active',
+                'whatsapp_queue_paused',
+                'whatsapp_last_connected',
+            ]);
         $lineStats = $branches->map(fn (Sucursal $branch) => [
             'name' => $branch->nombre,
             'phone' => $branch->whatsapp_phone,
             'status' => $branch->whatsapp_status ?: 'disconnected',
             'active' => (bool) $branch->whatsapp_active,
+            'queue_paused' => (bool) $branch->whatsapp_queue_paused,
+            'last_connected_at' => $branch->whatsapp_last_connected?->toIso8601String(),
         ])->values()->all();
-        $connectedLines = $branches->where('whatsapp_status', 'connected')->count();
+        $connectedLines = $branches
+            ->where('whatsapp_status', 'connected')
+            ->where('whatsapp_active', true)
+            ->count();
+        $pipelineCounts = CrmContact::query()
+            ->where('empresa_id', $empresaId)
+            ->selectRaw('pipeline_stage, COUNT(*) as total')
+            ->groupBy('pipeline_stage')
+            ->pluck('total', 'pipeline_stage');
+        $pipelineStats = collect([
+            'lead' => 'Prospecto',
+            'qualified' => 'Calificado',
+            'proposal' => 'Propuesta',
+            'won' => 'Ganado',
+            'lost' => 'Perdido',
+        ])->map(fn (string $label, string $stage) => [
+            'stage' => $stage,
+            'label' => $label,
+            'total' => (int) $pipelineCounts->get($stage, 0),
+        ])->values()->all();
+
+        $failedMessages = CrmMessage::query()
+            ->with(['conversation.contact'])
+            ->whereHas('conversation', fn ($query) => $query->where('empresa_id', $empresaId))
+            ->where('direction', CrmMessage::DIRECTION_OUTBOUND)
+            ->where('status', 'failed')
+            ->orderByDesc('created_at')
+            ->limit(8)
+            ->get()
+            ->map(fn (CrmMessage $message) => [
+                'id' => $message->id,
+                'conversation_id' => $message->conversation_id,
+                'contact_name' => $message->conversation?->contact?->name ?: $message->conversation?->contact?->phone,
+                'body' => $message->body,
+                'error' => $message->metadata['error'] ?? $message->metadata['failure_reason'] ?? null,
+                'created_at' => $message->created_at?->toIso8601String(),
+            ])->values()->all();
+        $failedScheduledMessages = CrmScheduledMessage::query()
+            ->with(['conversation.contact'])
+            ->where('empresa_id', $empresaId)
+            ->where('status', CrmScheduledMessage::STATUS_FAILED)
+            ->orderByDesc('updated_at')
+            ->limit(8)
+            ->get()
+            ->map(fn (CrmScheduledMessage $message) => [
+                'id' => $message->id,
+                'conversation_id' => $message->conversation_id,
+                'contact_name' => $message->conversation?->contact?->name ?: $message->conversation?->contact?->phone,
+                'body' => $message->body,
+                'error' => $message->error_message,
+                'created_at' => $message->updated_at?->toIso8601String(),
+            ])->values()->all();
+        $slaAlerts = CrmConversationEvent::query()
+            ->with(['conversation.contact', 'conversation.assignedUser:id,name'])
+            ->where('empresa_id', $empresaId)
+            ->whereIn('event_type', ['sla_warning', 'sla_critical'])
+            ->where('created_at', '>=', $now->copy()->subDay())
+            ->orderByDesc('created_at')
+            ->limit(10)
+            ->get()
+            ->map(fn (CrmConversationEvent $event) => [
+                'conversation_id' => $event->conversation_id,
+                'contact_name' => $event->conversation?->contact?->name ?: $event->conversation?->contact?->phone,
+                'assigned_user' => $event->conversation?->assignedUser?->name,
+                'severity' => $event->event_type === 'sla_critical' ? 'critical' : 'warning',
+                'created_at' => $event->created_at?->toIso8601String(),
+            ])->values()->all();
 
         return [
             'metrics' => [
@@ -250,6 +343,8 @@ class CrmInboxController extends Controller
                 'average_waiting_internal_minutes' => $averageWaitingInternalMinutes,
                 'reopened_conversations' => $reopenedConversations,
                 'bot_handoffs' => $botHandoffs,
+                'bot_replies' => $botReplies,
+                'bot_fallbacks' => $botFallbacks,
                 'sla_overdue' => $slaOverdue,
                 'sla_minutes' => $slaMinutes,
                 'agent_resolved' => $resolvedQuery->count(),
@@ -269,6 +364,10 @@ class CrmInboxController extends Controller
             'trend' => $trend,
             'agentStats' => $agentStats,
             'lineStats' => $lineStats,
+            'pipelineStats' => $pipelineStats,
+            'messageExceptions' => $failedMessages,
+            'scheduledMessageExceptions' => $failedScheduledMessages,
+            'slaAlerts' => $slaAlerts,
             'csat' => $followupService->getCsatSummary($empresaId),
             'generatedAt' => $now->toIso8601String(),
         ];
@@ -385,6 +484,7 @@ class CrmInboxController extends Controller
         $search = trim((string) $request->input('search', ''));
         $tagId = $request->input('tag_id');
         $sucursalId = $request->input('sucursal_id');
+        $page = max(1, $request->integer('page', 1));
 
         $baseQuery = CrmConversation::query()->where('empresa_id', $empresaId);
 
@@ -480,11 +580,13 @@ class CrmInboxController extends Controller
             $query->where('updated_at', '>=', $request->date('updated_since'));
         }
 
+        $total = (clone $query)->count();
         $conversations = $query
             ->when($tab === 'due_soon', fn ($listQuery) => $listQuery->orderBy('last_customer_message_at'))
             ->orderByDesc('last_message_at')
             ->orderByDesc('id')
             ->limit(100)
+            ->offset(($page - 1) * 100)
             ->get();
 
         $agentLoads = CrmConversation::query()
@@ -497,6 +599,9 @@ class CrmInboxController extends Controller
 
         return response()->json([
             'conversations' => $conversations,
+            'page' => $page,
+            'has_more' => $total > $page * 100,
+            'total' => $total,
             'counts' => $counts,
             'agent_loads' => $agentLoads,
             'server_time' => now()->toIso8601String(),
@@ -515,6 +620,82 @@ class CrmInboxController extends Controller
                 'sucursal:id,nombre',
             ]),
         ]);
+    }
+
+    public function conversationTasks(Request $request, CrmConversation $conversation): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+
+        return response()->json([
+            'tasks' => CrmConversationTask::query()
+                ->with('assignedUser:id,name')
+                ->where('conversation_id', $conversation->id)
+                ->orderByRaw("CASE WHEN status = 'open' THEN 0 ELSE 1 END")
+                ->orderBy('due_at')
+                ->orderByDesc('created_at')
+                ->get(),
+        ]);
+    }
+
+    public function storeConversationTask(Request $request, CrmConversation $conversation): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $conversation->empresa_id);
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:180'],
+            'assigned_user_id' => ['nullable', 'integer'],
+            'due_at' => ['nullable', 'date'],
+        ]);
+
+        $this->assertTaskAssigneeBelongsToEmpresa($validated['assigned_user_id'] ?? null, $conversation->empresa_id);
+        $task = CrmConversationTask::create([
+            'empresa_id' => $conversation->empresa_id,
+            'conversation_id' => $conversation->id,
+            'created_by' => $request->user()?->id,
+            'assigned_user_id' => $validated['assigned_user_id'] ?? null,
+            'title' => trim($validated['title']),
+            'due_at' => $validated['due_at'] ?? null,
+            'status' => 'open',
+        ]);
+
+        $this->crmInbox->notifyConversationUpdated($conversation);
+
+        return response()->json(['ok' => true, 'task' => $task->load('assignedUser:id,name')], 201);
+    }
+
+    public function updateConversationTask(Request $request, CrmConversationTask $task): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $task->empresa_id);
+        $validated = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:180'],
+            'assigned_user_id' => ['sometimes', 'nullable', 'integer'],
+            'due_at' => ['sometimes', 'nullable', 'date'],
+            'status' => ['sometimes', 'required', 'in:open,completed'],
+        ]);
+
+        if (array_key_exists('assigned_user_id', $validated)) {
+            $this->assertTaskAssigneeBelongsToEmpresa($validated['assigned_user_id'], $task->empresa_id);
+        }
+
+        if (array_key_exists('status', $validated)) {
+            $validated['completed_at'] = $validated['status'] === 'completed' ? now() : null;
+        }
+        $task->update($validated);
+        $this->crmInbox->notifyConversationUpdated($task->conversation);
+
+        return response()->json(['ok' => true, 'task' => $task->fresh('assignedUser:id,name')]);
+    }
+
+    private function assertTaskAssigneeBelongsToEmpresa(?int $userId, int $empresaId): void
+    {
+        if ($userId === null) {
+            return;
+        }
+
+        if (! User::query()->where('empresa_id', $empresaId)->whereKey($userId)->exists()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assigned_user_id' => 'El responsable seleccionado no pertenece a esta empresa.',
+            ]);
+        }
     }
 
     public function updateAgentAvailability(Request $request): JsonResponse
@@ -581,7 +762,11 @@ class CrmInboxController extends Controller
                 $scheduledMessages = CrmScheduledMessage::query()
                     ->with(['sender:id,name', 'replyTo:id,direction,body,message_type,media_filename'])
                     ->where('conversation_id', $conversation->id)
-                    ->where('status', CrmScheduledMessage::STATUS_PENDING)
+                    ->whereIn('status', [
+                        CrmScheduledMessage::STATUS_PENDING,
+                        CrmScheduledMessage::STATUS_PROCESSING,
+                        CrmScheduledMessage::STATUS_FAILED,
+                    ])
                     ->orderBy('scheduled_for')
                     ->get();
             }
@@ -680,6 +865,30 @@ class CrmInboxController extends Controller
         }
 
         $scheduledMessage->update(['status' => CrmScheduledMessage::STATUS_CANCELLED]);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function retryScheduledMessage(Request $request, CrmScheduledMessage $scheduledMessage): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $scheduledMessage->empresa_id);
+
+        if ($scheduledMessage->status !== CrmScheduledMessage::STATUS_FAILED) {
+            return response()->json(['message' => 'Solo se pueden reintentar mensajes fallidos.'], 422);
+        }
+
+        $updated = CrmScheduledMessage::query()
+            ->whereKey($scheduledMessage->id)
+            ->where('status', CrmScheduledMessage::STATUS_FAILED)
+            ->update([
+                'status' => CrmScheduledMessage::STATUS_PENDING,
+                'scheduled_for' => now(),
+                'error_message' => null,
+            ]);
+
+        if ($updated !== 1) {
+            return response()->json(['message' => 'El mensaje cambió de estado. Actualiza la conversación e inténtalo de nuevo.'], 409);
+        }
 
         return response()->json(['ok' => true]);
     }
@@ -1357,7 +1566,20 @@ class CrmInboxController extends Controller
             'notes' => ['nullable', 'string', 'max:5000'],
             'external_ref' => ['nullable', 'string', 'max:120'],
             'custom_fields' => ['nullable', 'array'],
+            'pipeline_stage' => ['sometimes', 'required', 'in:lead,qualified,proposal,won,lost'],
+            'pipeline_lost_reason' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        if (($validated['pipeline_stage'] ?? $contact->pipeline_stage) === 'lost'
+            && trim((string) ($validated['pipeline_lost_reason'] ?? $contact->pipeline_lost_reason)) === '') {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'pipeline_lost_reason' => 'Indica el motivo de pérdida para cerrar la oportunidad.',
+            ]);
+        }
+        if (array_key_exists('pipeline_stage', $validated)
+            && $validated['pipeline_stage'] !== $contact->pipeline_stage) {
+            $validated['pipeline_updated_at'] = now();
+        }
 
         $contact->update($validated);
 

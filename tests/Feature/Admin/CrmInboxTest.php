@@ -35,6 +35,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -81,6 +82,21 @@ class CrmInboxTest extends TestCase
 
         Artisan::call('migrate', [
             '--path' => 'database/migrations/2026_12_04_000006_add_crm_workflow_and_agent_availability.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_07_000001_add_crm_operational_delivery_controls.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_07_000002_add_crm_operational_features.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_07_000003_add_crm_bot_fallback_recovery.php',
             '--force' => true,
         ]);
 
@@ -447,6 +463,15 @@ class CrmInboxTest extends TestCase
             'created_at' => now()->subMinutes(2),
             'updated_at' => now()->subMinutes(2),
         ]);
+        CrmMessage::create([
+            'conversation_id' => $conversation->id,
+            'direction' => CrmMessage::DIRECTION_OUTBOUND,
+            'body' => 'Respuesta automatizada',
+            'status' => 'sent',
+            'metadata' => ['is_bot' => true, 'bot_meta' => ['source' => 'fallback']],
+            'created_at' => now()->subMinutes(1),
+            'updated_at' => now()->subMinutes(1),
+        ]);
 
         $this->assertNotNull($conversation->fresh()->first_customer_message_at);
         $this->assertNotNull($conversation->fresh()->first_agent_response_at);
@@ -458,12 +483,142 @@ class CrmInboxTest extends TestCase
             ->assertJsonPath('metrics.open_conversations', 1)
             ->assertJsonPath('metrics.unread_conversations', 1)
             ->assertJsonPath('metrics.whatsapp_inbound_last_24h', 1)
-            ->assertJsonPath('metrics.whatsapp_outbound_last_24h', 1)
+            ->assertJsonPath('metrics.whatsapp_outbound_last_24h', 2)
             ->assertJsonPath('metrics.whatsapp_lines_connected', 1)
             ->assertJsonPath('metrics.whatsapp_outbound_status.read', 1)
+            ->assertJsonPath('metrics.bot_replies', 1)
+            ->assertJsonPath('metrics.bot_fallbacks', 1)
+            ->assertJsonPath('pipelineStats.0.total', 1)
             ->assertJsonPath('metrics.average_first_response_minutes', 2)
             ->assertJsonCount(7, 'trend')
             ->assertJsonPath('agentStats.0.name', $this->adminUser->name);
+    }
+
+    public function test_contact_pipeline_requires_a_loss_reason_and_persists_stage(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'phone' => '584140001234',
+            'name' => 'Pipeline Cliente',
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->patchJson("/admin/crm-inbox/api/contacts/{$contact->id}", [
+                'pipeline_stage' => 'lost',
+                'pipeline_lost_reason' => '',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('pipeline_lost_reason');
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->patchJson("/admin/crm-inbox/api/contacts/{$contact->id}", [
+                'pipeline_stage' => 'proposal',
+            ])
+            ->assertOk()
+            ->assertJsonPath('contact.pipeline_stage', 'proposal');
+
+        $this->assertNotNull($contact->fresh()->pipeline_updated_at);
+    }
+
+    public function test_conversation_tasks_can_be_assigned_and_completed(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'phone' => '584140005678',
+            'name' => 'Tareas Cliente',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'contact_id' => $contact->id,
+            'status' => CrmConversation::STATUS_OPEN,
+        ]);
+
+        $response = $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/conversations/{$conversation->id}/tasks", [
+                'title' => 'Enviar cotización',
+                'assigned_user_id' => $this->adminUser->id,
+                'due_at' => now()->addDay()->toIso8601String(),
+            ])
+            ->assertCreated()
+            ->assertJsonPath('task.status', 'open')
+            ->assertJsonPath('task.assigned_user.id', $this->adminUser->id);
+
+        $taskId = $response->json('task.id');
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->patchJson("/admin/crm-inbox/api/tasks/{$taskId}", ['status' => 'completed'])
+            ->assertOk()
+            ->assertJsonPath('task.status', 'completed');
+        $this->assertNotNull($conversation->tasks()->findOrFail($taskId)->completed_at);
+    }
+
+    public function test_sla_escalations_are_recorded_once_per_customer_message(): void
+    {
+        $contact = CrmContact::create([
+            'empresa_id' => $this->empresa->id,
+            'phone' => '584140007890',
+            'name' => 'SLA Cliente',
+        ]);
+        $conversation = CrmConversation::create([
+            'empresa_id' => $this->empresa->id,
+            'contact_id' => $contact->id,
+            'assigned_user_id' => $this->adminUser->id,
+            'status' => CrmConversation::STATUS_OPEN,
+            'last_customer_message_at' => now()->subMinutes(35),
+        ]);
+        Event::fake([CrmConversationUpdated::class]);
+
+        Artisan::call('crm-inbox:escalate-sla');
+        Artisan::call('crm-inbox:escalate-sla');
+
+        $this->assertSame(1, DB::table('crm_conversation_events')
+            ->where('conversation_id', $conversation->id)
+            ->where('event_type', 'sla_warning')
+            ->count());
+        $this->assertSame(1, DB::table('crm_conversation_events')
+            ->where('conversation_id', $conversation->id)
+            ->where('event_type', 'sla_critical')
+            ->count());
+    }
+
+    public function test_conversation_list_paginates_beyond_the_first_hundred_results(): void
+    {
+        for ($index = 1; $index <= 101; $index++) {
+            $contact = CrmContact::create([
+                'empresa_id' => $this->empresa->id,
+                'phone' => '584140' . str_pad((string) $index, 6, '0', STR_PAD_LEFT),
+                'name' => 'Contacto ' . $index,
+            ]);
+
+            CrmConversation::create([
+                'empresa_id' => $this->empresa->id,
+                'channel' => 'whatsapp',
+                'contact_id' => $contact->id,
+                'status' => CrmConversation::STATUS_OPEN,
+                'last_message_at' => now()->subSeconds($index),
+            ]);
+        }
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->getJson('/admin/crm-inbox/api/conversations?page=1')
+            ->assertOk()
+            ->assertJsonCount(100, 'conversations')
+            ->assertJsonPath('page', 1)
+            ->assertJsonPath('has_more', true)
+            ->assertJsonPath('total', 101);
+
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->getJson('/admin/crm-inbox/api/conversations?page=2')
+            ->assertOk()
+            ->assertJsonCount(1, 'conversations')
+            ->assertJsonPath('page', 2)
+            ->assertJsonPath('has_more', false);
     }
 
     public function test_inbound_message_creates_contact_conversation_message_and_saves_media(): void
@@ -1121,6 +1276,92 @@ class CrmInboxTest extends TestCase
         ]);
     }
 
+    public function test_bot_clarifies_once_then_escalates_with_context_for_agent(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'BOT_CLARIFY_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+            'fallback_message' => '¿Puedes darme un poco más de detalle?',
+            'handoff_message' => 'Te comunicaremos con un asesor.',
+        ]));
+
+        foreach ([
+            ['BOT_CLARIFY_IN_1', 'Hola'],
+            ['BOT_CLARIFY_IN_2', 'blorptag quasar qz'],
+        ] as [$messageId, $text]) {
+            $this->postJson('/api/whatsapp/webhook', [
+                'event' => 'inbound_message',
+                'data' => [
+                    'instance' => 'sucursal_demo_1',
+                    'from' => '584128887766',
+                    'message_id' => $messageId,
+                    'text' => $text,
+                ],
+            ])->assertOk();
+        }
+
+        $conversation = CrmConversation::where('empresa_id', $this->empresa->id)->firstOrFail();
+        $conversation->contact->update([
+            'custom_fields' => [
+                'cotizacion_dispositivo' => 'iPhone 14',
+                'cotizacion_falla' => 'Pantalla rota',
+            ],
+        ]);
+        $this->assertSame(1, $conversation->fresh()->bot_fallback_count);
+        $this->assertStringContainsString('¿Puedes darme un poco más de detalle?', $sentTexts[1]);
+        $this->assertSame(1, DB::table('crm_conversation_events')
+            ->where('conversation_id', $conversation->id)
+            ->where('event_type', 'bot_fallback')
+            ->count());
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584128887766',
+                'message_id' => 'BOT_CLARIFY_IN_3',
+                'text' => 'qz blorptag nerpf',
+            ],
+        ])->assertOk();
+
+        $conversation->refresh();
+        $this->assertSame(0, $conversation->bot_fallback_count);
+        $this->assertSame(CrmConversation::WORKFLOW_WAITING_INTERNAL, $conversation->workflow_status);
+        $this->assertTrue($conversation->bot_paused);
+        $this->assertStringContainsString('Te comunicaremos con un asesor.', $sentTexts[2]);
+
+        $handoff = \App\Models\CrmInbox\CrmConversationEvent::query()
+            ->where('conversation_id', $conversation->id)
+            ->where('event_type', 'bot_handoff')
+            ->firstOrFail();
+        $this->assertSame('fallback_escalation', $handoff->metadata['trigger_source']);
+        $this->assertStringContainsString('iPhone 14', $handoff->metadata['handoff_summary']);
+
+        $handoffNote = CrmMessage::query()
+            ->where('conversation_id', $conversation->id)
+            ->where('direction', CrmMessage::DIRECTION_INTERNAL_NOTE)
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertStringContainsString('Falla o servicio: Pantalla rota', $handoffNote->body);
+        $this->assertStringContainsString('Cliente: qz blorptag nerpf', $handoffNote->body);
+    }
+
     public function test_human_reply_auto_pauses_bot_and_respects_anti_spam_limit(): void
     {
         $botCallCount = 0;
@@ -1551,6 +1792,62 @@ class CrmInboxTest extends TestCase
         $this->assertSame(14, (int) ($capturedMedia['opts']['audio_duration'] ?? 0));
     }
 
+    public function test_failed_followup_is_recorded_and_retried_without_duplicate_logs(): void
+    {
+        $attempts = 0;
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function () use (&$attempts) {
+            $attempts++;
+
+            return [
+                'success' => $attempts > 1,
+                'external_message_id' => $attempts > 1 ? 'FOLLOWUP_RETRY_OK' : null,
+                'whatsapp_message_id' => null,
+                'status' => $attempts > 1 ? 'sent' : 'failed',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => $attempts > 1 ? null : 'Error temporal de conexión.',
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'budget_reminder_enabled' => true,
+            'budget_reminder_hours' => 24,
+        ]));
+
+        $orden = OrdenReparacion::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'numero_orden' => 'ORD-FU-RETRY',
+            'cliente_nombre' => 'Cliente Reintento',
+            'cliente_telefono' => '04120004444',
+            'estado_orden' => 'confirmacion_presupuesto',
+            'costo_estimado' => 80,
+            'saldo_restante' => 80,
+        ]);
+        OrdenReparacion::withoutGlobalScopes()->where('id', $orden->id)->update([
+            'updated_at' => now()->subHours(30),
+        ]);
+
+        $service = app(CrmFollowupService::class);
+        $first = $service->runForEmpresa($this->empresa->id);
+
+        $this->assertSame(1, $first['errors']);
+        $log = CrmFollowupLog::where('orden_id', $orden->id)->firstOrFail();
+        $this->assertSame(CrmFollowupLog::DELIVERY_FAILED, $log->delivery_status);
+        $this->assertSame(1, $log->attempt_count);
+        $this->assertSame(1, $service->getCsatSummary($this->empresa->id)['followups_failed']);
+
+        $second = $service->runForEmpresa($this->empresa->id);
+
+        $this->assertSame(1, $second['budget_reminders']);
+        $this->assertSame(0, $second['errors']);
+        $this->assertSame(CrmFollowupLog::DELIVERY_SENT, $log->fresh()->delivery_status);
+        $this->assertSame(2, $log->fresh()->attempt_count);
+        $this->assertSame(1, CrmFollowupLog::where('orden_id', $orden->id)->count());
+        $this->assertSame(0, $service->getCsatSummary($this->empresa->id)['followups_failed']);
+    }
+
     public function test_automated_followups_send_budget_pickup_and_csat_once_without_duplicates(): void
     {
         $sentTexts = [];
@@ -1640,12 +1937,28 @@ class CrmInboxTest extends TestCase
         $this->assertSame('awaiting_csat:' . $ordenDelivered->id, $csatConv->bot_state);
 
         $this->assertSame(3, CrmFollowupLog::where('empresa_id', $this->empresa->id)->count());
+        $this->assertSame(3, CrmFollowupLog::where('empresa_id', $this->empresa->id)
+            ->where('delivery_status', CrmFollowupLog::DELIVERY_SENT)
+            ->count());
 
         // Segunda ejecución no debe duplicar ningún recordatorio ni encuesta
         $second = $service->runForEmpresa($this->empresa->id);
         $this->assertSame(0, $second['budget_reminders']);
         $this->assertSame(0, $second['pickup_reminders']);
         $this->assertSame(0, $second['csat_surveys']);
+
+        $staleLog = CrmFollowupLog::where('empresa_id', $this->empresa->id)->firstOrFail();
+        DB::table('crm_followup_logs')
+            ->where('id', $staleLog->id)
+            ->update([
+                'delivery_status' => CrmFollowupLog::DELIVERY_PROCESSING,
+                'updated_at' => now()->subMinutes(20),
+            ]);
+
+        $third = $service->runForEmpresa($this->empresa->id);
+        $this->assertSame(1, $third['errors']);
+        $this->assertSame(CrmFollowupLog::DELIVERY_UNCERTAIN, $staleLog->fresh()->delivery_status);
+        $this->assertCount(3, $sentTexts);
     }
 
     public function test_csat_reply_captures_rating_comment_and_aggregates_by_technician_and_branch(): void
@@ -2018,6 +2331,29 @@ class CrmInboxTest extends TestCase
         $this->assertSame(CrmScheduledMessage::STATUS_SENT, $dispatched->status);
         $this->assertNotNull($dispatched->sent_message_id);
         $this->assertNotNull($dispatched->sent_at);
+        $this->assertSame(1, $dispatched->attempt_count);
+
+        $secondDispatch = app(CrmScheduledMessageService::class)->dispatchDueMessages();
+        $this->assertSame(['sent' => 0, 'failed' => 0], $secondDispatch);
+        $this->assertCount(1, $sentTexts);
+
+        $dispatched->update([
+            'status' => CrmScheduledMessage::STATUS_FAILED,
+            'error_message' => 'Fallo simulado para validar recuperación.',
+        ]);
+        $this->actingAs($this->adminUser)
+            ->withoutMiddleware([\App\Http\Middleware\EnsureWhatsAppIsVerified::class])
+            ->postJson("/admin/crm-inbox/api/scheduled-messages/{$firstId}/retry")
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertSame(CrmScheduledMessage::STATUS_PENDING, $dispatched->fresh()->status);
+        $this->assertNull($dispatched->fresh()->error_message);
+
+        $retryStats = app(CrmScheduledMessageService::class)->dispatchDueMessages();
+        $this->assertSame(['sent' => 1, 'failed' => 0], $retryStats);
+        $this->assertCount(2, $sentTexts);
+        $this->assertSame(2, $dispatched->fresh()->attempt_count);
     }
 
     public function test_bot_config_persists_team_round_robin_and_sla_thresholds(): void

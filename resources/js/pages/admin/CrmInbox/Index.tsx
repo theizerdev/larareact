@@ -44,6 +44,7 @@ import type {
     ConversationStatus,
     ConversationTab,
     CrmAgent,
+    CrmContact,
     CrmConversation,
     CrmMessage,
     CrmPresenceMember,
@@ -132,6 +133,9 @@ export default function CrmInboxIndex({
     const [quickReplies, setQuickReplies] = useState<CrmQuickReply[]>(initialQuickReplies);
 
     const [loadingConversations, setLoadingConversations] = useState(true);
+    const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
+    const [conversationPage, setConversationPage] = useState(1);
+    const [hasMoreConversations, setHasMoreConversations] = useState(false);
     const [loadingMessages, setLoadingMessages] = useState(false);
     const [loadingContext, setLoadingContext] = useState(false);
     const [sending, setSending] = useState(false);
@@ -257,13 +261,18 @@ export default function CrmInboxIndex({
     );
 
     const fetchConversations = useCallback(
-        async (silent = false) => {
+        async (silent = false, loadMore = false) => {
             if (!silent) {
                 setLoadingConversations(true);
             }
 
+            if (loadMore) {
+                setLoadingMoreConversations(true);
+            }
+
             try {
-                const params = new URLSearchParams({ tab });
+                const nextPage = loadMore ? conversationPage + 1 : 1;
+                const params = new URLSearchParams({ tab, page: String(nextPage) });
 
                 if (search.trim()) {
                     params.set('search', search.trim());
@@ -287,7 +296,21 @@ export default function CrmInboxIndex({
 
                 const json = await res.json();
 
-                setConversations(json.conversations ?? []);
+                const incoming: CrmConversation[] = json.conversations ?? [];
+                setConversations((current) => {
+                    if (!loadMore) {
+                        return incoming;
+                    }
+
+                    const byId = new Map<number, CrmConversation>();
+                    current.forEach((conversation) => byId.set(conversation.id, conversation));
+                    incoming.forEach((conversation) => byId.set(conversation.id, conversation));
+
+                    return Array.from(byId.values());
+                });
+                setConversationPage(Number(json.page ?? nextPage));
+                setHasMoreConversations(Boolean(json.has_more));
+
                 if (json.agent_loads) {
                     setAgents((current) => current.map((agent) => ({
                         ...agent,
@@ -312,12 +335,16 @@ export default function CrmInboxIndex({
                     setCounts(json.counts);
                 }
             } finally {
-                if (!silent) {
+                if (!silent && !loadMore) {
                     setLoadingConversations(false);
+                }
+
+                if (loadMore) {
+                    setLoadingMoreConversations(false);
                 }
             }
         },
-        [tab, search, tagId, sucursalId, realtimeStatus],
+        [tab, search, tagId, sucursalId, realtimeStatus, conversationPage],
     );
 
     const fetchMessages = useCallback(async (convId: number, deltaOnly = false) => {
@@ -398,7 +425,7 @@ export default function CrmInboxIndex({
 
         const run = async () => {
             try {
-                const params = new URLSearchParams({ tab });
+                const params = new URLSearchParams({ tab, page: '1' });
 
                 if (search.trim()) {
                     params.set('search', search.trim());
@@ -427,6 +454,8 @@ export default function CrmInboxIndex({
                 }
 
                 setConversations(json.conversations ?? []);
+                setConversationPage(1);
+                setHasMoreConversations(Boolean(json.has_more));
 
                 if (json.counts) {
                     prevUnreadTotalRef.current = Number(json.counts.unread_total ?? 0);
@@ -450,6 +479,10 @@ export default function CrmInboxIndex({
 
     useEffect(() => {
         fetchConversationsRef.current = fetchConversations;
+    }, [fetchConversations]);
+
+    const loadMoreConversations = useCallback(() => {
+        void fetchConversations(true, true);
     }, [fetchConversations]);
 
     // Suscripción WebSocket en tiempo real (Laravel Reverb)
@@ -899,6 +932,52 @@ export default function CrmInboxIndex({
         }
     };
 
+    const handleRetryScheduledMessage = async (id: number) => {
+        const scheduled = scheduledMessages.find((message) => message.id === id);
+
+        if (!scheduled) {
+            return;
+        }
+
+        if (
+            scheduled.error_message?.includes('Resultado incierto') &&
+            !window.confirm(
+                'No se pudo confirmar si WhatsApp aceptó el mensaje. Verifica la conversación antes de reintentar para evitar un duplicado. ¿Deseas reintentarlo?',
+            )
+        ) {
+            return;
+        }
+
+        const res = await fetch(`/admin/crm-inbox/api/scheduled-messages/${id}/retry`, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+        });
+        const json = await res.json();
+
+        if (!res.ok) {
+            toast.error(json.message || 'No se pudo reintentar el mensaje');
+
+            return;
+        }
+
+        setScheduledMessages((current) =>
+            current.map((message) =>
+                message.id === id
+                    ? {
+                          ...message,
+                          status: 'pending',
+                          scheduled_for: new Date().toISOString(),
+                          error_message: null,
+                      }
+                    : message,
+            ),
+        );
+        toast.success('Mensaje agregado a la cola de reintentos');
+    };
+
     const handleSendMessage = async ({
         body,
         isInternalNote,
@@ -1325,6 +1404,8 @@ export default function CrmInboxIndex({
         email: string;
         notes: string;
         external_ref: string;
+        pipeline_stage: NonNullable<CrmContact['pipeline_stage']>;
+        pipeline_lost_reason: string;
     }) => {
         if (!selectedConversation?.contact) {
             return;
@@ -1655,6 +1736,9 @@ export default function CrmInboxIndex({
                             agents={agents}
                             slaConfig={slaConfigState}
                             loading={loadingConversations}
+                            hasMore={hasMoreConversations}
+                            loadingMore={loadingMoreConversations}
+                            onLoadMore={loadMoreConversations}
                             onOpenNewChat={() => setNewChatOpen(true)}
                             onBulkUpdate={handleBulkUpdate}
                             bulkActionCompleted={bulkActionCompleted}
@@ -1696,6 +1780,7 @@ export default function CrmInboxIndex({
                             scheduledMessages={scheduledMessages}
                             onScheduleMessage={handleScheduleMessage}
                             onCancelScheduledMessage={handleCancelScheduledMessage}
+                            onRetryScheduledMessage={handleRetryScheduledMessage}
                             onReactToMessage={handleReactToMessage}
                             onForwardMessage={handleForwardMessage}
                             onSendLocation={handleSendLocation}
@@ -1723,6 +1808,7 @@ export default function CrmInboxIndex({
                                 loadingContext={loadingContext}
                                 currencySymbol={currencySymbol}
                                 tags={tags}
+                                agents={agents}
                                 quickReplies={quickReplies}
                                 onSaveContact={handleSaveContact}
                                 onPromoteToClient={handlePromoteToClient}

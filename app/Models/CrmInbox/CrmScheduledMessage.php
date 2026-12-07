@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class CrmScheduledMessage extends CrmInboxModel
 {
     public const STATUS_PENDING = 'pending';
+    public const STATUS_PROCESSING = 'processing';
     public const STATUS_SENT = 'sent';
     public const STATUS_CANCELLED = 'cancelled';
     public const STATUS_FAILED = 'failed';
@@ -26,6 +27,8 @@ class CrmScheduledMessage extends CrmInboxModel
         'sent_message_id',
         'error_message',
         'sent_at',
+        'attempt_count',
+        'last_attempt_at',
     ];
 
     protected function casts(): array
@@ -33,6 +36,8 @@ class CrmScheduledMessage extends CrmInboxModel
         return [
             'scheduled_for' => 'datetime',
             'sent_at' => 'datetime',
+            'last_attempt_at' => 'datetime',
+            'attempt_count' => 'integer',
         ];
     }
 

@@ -112,7 +112,7 @@ class CrmBotSetting extends CrmInboxModel
             'working_hours_end' => '19:00',
             'working_days' => [1, 2, 3, 4, 5, 6],
             'fallback_enabled' => true,
-            'fallback_message' => "No entendí tu consulta 🤔. Escribe *menu* para ver las opciones disponibles o *4* para hablar con un asesor.",
+            'fallback_message' => "No logré identificar lo que necesitas 🤔. ¿Puedes darme un poco más de detalle o decirme si quieres consultar una reparación, precios o hablar con un asesor?",
             'handoff_message' => "Perfecto {{nombre}} 🙌. Ya notifiqué a un asesor de *{{empresa}}* para que te atienda personalmente en breve.",
             'human_pause_minutes' => 720,
             'max_bot_replies_per_hour' => 12,

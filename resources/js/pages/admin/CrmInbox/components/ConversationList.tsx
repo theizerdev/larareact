@@ -69,6 +69,9 @@ interface ConversationListProps {
     agents?: CrmAgent[];
     slaConfig?: CrmSlaConfig;
     loading: boolean;
+    hasMore: boolean;
+    loadingMore: boolean;
+    onLoadMore: () => void;
     onOpenNewChat: () => void;
     bulkActionCompleted: number;
     onBulkUpdate?: (payload: {
@@ -103,6 +106,9 @@ export default function ConversationList({
     agents = [],
     slaConfig = DEFAULT_SLA_CONFIG,
     loading,
+    hasMore,
+    loadingMore,
+    onLoadMore,
     onOpenNewChat,
     bulkActionCompleted,
     onBulkUpdate,
@@ -676,6 +682,20 @@ export default function ConversationList({
                             </button>
                         );
                     })
+                )}
+                {hasMore && (
+                    <div className="border-t px-3 py-3">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 w-full text-xs"
+                            disabled={loadingMore}
+                            onClick={onLoadMore}
+                        >
+                            {loadingMore ? 'Cargando...' : 'Cargar más conversaciones'}
+                        </Button>
+                    </div>
                 )}
             </div>
 

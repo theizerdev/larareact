@@ -9,6 +9,7 @@ use App\Models\Empresa;
 use App\Models\OrdenReparacion;
 use App\Models\Sucursal;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
@@ -41,6 +42,16 @@ class CrmFollowupService
             return $stats;
         }
 
+        $staleClaims = CrmFollowupLog::query()
+            ->when($empresaId !== null, fn ($q) => $q->where('empresa_id', $empresaId))
+            ->where('delivery_status', CrmFollowupLog::DELIVERY_PROCESSING)
+            ->where('updated_at', '<=', now()->subMinutes(15))
+            ->update([
+                'delivery_status' => CrmFollowupLog::DELIVERY_UNCERTAIN,
+                'error_message' => 'Resultado incierto: verifica el canal antes de volver a enviar.',
+            ]);
+        $stats['errors'] += $staleClaims;
+
         $settings = CrmBotSetting::query()
             ->when($empresaId !== null, fn ($q) => $q->where('empresa_id', $empresaId))
             ->where(function ($q) {
@@ -56,11 +67,11 @@ class CrmFollowupService
             if ($setting->budget_reminder_enabled) {
                 $hours = max(1, (int) ($setting->budget_reminder_hours ?: 24));
                 $template = trim((string) ($setting->budget_reminder_message ?: $defaults['budget_reminder_message']));
-                $sentIds = CrmFollowupLog::query()
+                $handledIds = CrmFollowupLog::query()
                     ->where('empresa_id', $setting->empresa_id)
                     ->where('type', CrmFollowupLog::TYPE_BUDGET_REMINDER)
-                    ->pluck('orden_id')
-                    ->all();
+                    ->whereIn('delivery_status', [CrmFollowupLog::DELIVERY_SENT, CrmFollowupLog::DELIVERY_PROCESSING, CrmFollowupLog::DELIVERY_UNCERTAIN])
+                    ->select('orden_id');
 
                 $ordenes = OrdenReparacion::withoutGlobalScopes()
                     ->with(['cliente', 'sucursal'])
@@ -69,14 +80,16 @@ class CrmFollowupService
                     ->whereIn('estado_orden', ['confirmacion_presupuesto', 'presupuestado'])
                     ->where('updated_at', '<=', now()->subHours($hours))
                     ->where('updated_at', '>=', now()->subDays(30))
-                    ->when($sentIds !== [], fn ($q) => $q->whereNotIn('id', $sentIds))
+                    ->whereNotIn('id', $handledIds)
+                    ->orderBy('updated_at')
                     ->limit(25)
                     ->get();
 
                 foreach ($ordenes as $orden) {
-                    if ($this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_BUDGET_REMINDER, $template)) {
+                    $result = $this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_BUDGET_REMINDER, $template);
+                    if ($result === true) {
                         $stats['budget_reminders']++;
-                    } else {
+                    } elseif ($result === false) {
                         $stats['errors']++;
                     }
                 }
@@ -85,11 +98,11 @@ class CrmFollowupService
             if ($setting->pickup_reminder_enabled) {
                 $days = max(1, (int) ($setting->pickup_reminder_days ?: 3));
                 $template = trim((string) ($setting->pickup_reminder_message ?: $defaults['pickup_reminder_message']));
-                $sentIds = CrmFollowupLog::query()
+                $handledIds = CrmFollowupLog::query()
                     ->where('empresa_id', $setting->empresa_id)
                     ->where('type', CrmFollowupLog::TYPE_PICKUP_REMINDER)
-                    ->pluck('orden_id')
-                    ->all();
+                    ->whereIn('delivery_status', [CrmFollowupLog::DELIVERY_SENT, CrmFollowupLog::DELIVERY_PROCESSING, CrmFollowupLog::DELIVERY_UNCERTAIN])
+                    ->select('orden_id');
 
                 $ordenes = OrdenReparacion::withoutGlobalScopes()
                     ->with(['cliente', 'sucursal'])
@@ -98,14 +111,16 @@ class CrmFollowupService
                     ->whereIn('estado_orden', ['listo_reparado', 'reparado'])
                     ->where('updated_at', '<=', now()->subDays($days))
                     ->where('updated_at', '>=', now()->subDays(45))
-                    ->when($sentIds !== [], fn ($q) => $q->whereNotIn('id', $sentIds))
+                    ->whereNotIn('id', $handledIds)
+                    ->orderBy('updated_at')
                     ->limit(25)
                     ->get();
 
                 foreach ($ordenes as $orden) {
-                    if ($this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_PICKUP_REMINDER, $template)) {
+                    $result = $this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_PICKUP_REMINDER, $template);
+                    if ($result === true) {
                         $stats['pickup_reminders']++;
-                    } else {
+                    } elseif ($result === false) {
                         $stats['errors']++;
                     }
                 }
@@ -114,11 +129,11 @@ class CrmFollowupService
             if ($setting->csat_enabled) {
                 $delayHours = max(1, (int) ($setting->csat_delay_hours ?: 24));
                 $template = trim((string) ($setting->csat_message ?: $defaults['csat_message']));
-                $sentIds = CrmFollowupLog::query()
+                $handledIds = CrmFollowupLog::query()
                     ->where('empresa_id', $setting->empresa_id)
                     ->where('type', CrmFollowupLog::TYPE_CSAT_SURVEY)
-                    ->pluck('orden_id')
-                    ->all();
+                    ->whereIn('delivery_status', [CrmFollowupLog::DELIVERY_SENT, CrmFollowupLog::DELIVERY_PROCESSING, CrmFollowupLog::DELIVERY_UNCERTAIN])
+                    ->select('orden_id');
 
                 $cutoff = now()->subHours($delayHours);
                 $oldest = now()->subDays(14);
@@ -139,14 +154,16 @@ class CrmFollowupService
                                 ->where('updated_at', '>=', $oldest);
                         });
                     })
-                    ->when($sentIds !== [], fn ($q) => $q->whereNotIn('id', $sentIds))
+                    ->whereNotIn('id', $handledIds)
+                    ->orderBy('updated_at')
                     ->limit(25)
                     ->get();
 
                 foreach ($ordenes as $orden) {
-                    if ($this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_CSAT_SURVEY, $template)) {
+                    $result = $this->dispatchOrderFollowup($setting, $orden, CrmFollowupLog::TYPE_CSAT_SURVEY, $template);
+                    if ($result === true) {
                         $stats['csat_surveys']++;
-                    } else {
+                    } elseif ($result === false) {
                         $stats['errors']++;
                     }
                 }
@@ -177,6 +194,7 @@ class CrmFollowupService
                     'pickup_reminder' => 0,
                     'csat_survey' => 0,
                 ],
+                'followups_failed' => 0,
             ];
         }
 
@@ -261,6 +279,7 @@ class CrmFollowupService
         if (Schema::connection($conn)->hasTable('crm_followup_logs')) {
             $grouped = CrmFollowupLog::query()
                 ->where('empresa_id', $empresaId)
+                ->where('delivery_status', CrmFollowupLog::DELIVERY_SENT)
                 ->selectRaw('type, COUNT(*) as total')
                 ->groupBy('type')
                 ->pluck('total', 'type')
@@ -269,6 +288,15 @@ class CrmFollowupService
                 $followupCounts[$k] = (int) ($grouped[$k] ?? 0);
             }
         }
+        $failedFollowups = Schema::connection($conn)->hasTable('crm_followup_logs')
+            ? CrmFollowupLog::query()
+                ->where('empresa_id', $empresaId)
+                ->whereIn('delivery_status', [
+                    CrmFollowupLog::DELIVERY_FAILED,
+                    CrmFollowupLog::DELIVERY_UNCERTAIN,
+                ])
+                ->count()
+            : 0;
 
         return [
             'total_responses' => $total,
@@ -278,6 +306,7 @@ class CrmFollowupService
             'by_branch' => $byBranch,
             'recent' => $recent,
             'followups_sent' => $followupCounts,
+            'followups_failed' => $failedFollowups,
         ];
     }
 
@@ -286,9 +315,49 @@ class CrmFollowupService
         OrdenReparacion $orden,
         string $type,
         string $template,
-    ): bool {
+    ): ?bool {
+        $connection = (new CrmFollowupLog)->getConnection();
+        $now = now();
+        $inserted = $connection->table('crm_followup_logs')->insertOrIgnore([
+            'empresa_id' => $orden->empresa_id,
+            'sucursal_id' => $orden->sucursal_id,
+            'orden_id' => $orden->id,
+            'type' => $type,
+            'delivery_status' => CrmFollowupLog::DELIVERY_PROCESSING,
+            'attempt_count' => 1,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        if ($inserted === 0) {
+            $claimed = $connection->table('crm_followup_logs')
+                ->where('orden_id', $orden->id)
+                ->where('type', $type)
+                ->where('delivery_status', CrmFollowupLog::DELIVERY_FAILED)
+                ->update([
+                    'delivery_status' => CrmFollowupLog::DELIVERY_PROCESSING,
+                    'error_message' => null,
+                    'attempt_count' => DB::raw('attempt_count + 1'),
+                    'updated_at' => $now,
+                ]);
+
+            if ($claimed !== 1) {
+                return null;
+            }
+        }
+
+        $log = CrmFollowupLog::query()
+            ->where('orden_id', $orden->id)
+            ->where('type', $type)
+            ->firstOrFail();
+
         $phone = trim((string) ($orden->cliente?->telefono ?: $orden->cliente_telefono ?: ''));
         if ($phone === '' || $template === '') {
+            $log->update([
+                'delivery_status' => CrmFollowupLog::DELIVERY_FAILED,
+                'error_message' => $phone === '' ? 'La orden no tiene un teléfono de contacto.' : 'La plantilla del seguimiento está vacía.',
+            ]);
+
             return false;
         }
 
@@ -330,6 +399,12 @@ class CrmFollowupService
             $message = $result['message'];
 
             if ($message->status === 'failed') {
+                $log->update([
+                    'delivery_status' => CrmFollowupLog::DELIVERY_FAILED,
+                    'error_message' => (string) ($message->metadata['error'] ?? 'Error al enviar el seguimiento.'),
+                    'conversation_id' => $conversation->id,
+                ]);
+
                 return false;
             }
 
@@ -341,13 +416,11 @@ class CrmFollowupService
                 ]);
             }
 
-            CrmFollowupLog::create([
-                'empresa_id' => $orden->empresa_id,
-                'sucursal_id' => $orden->sucursal_id,
-                'orden_id' => $orden->id,
+            $log->update([
                 'conversation_id' => $conversation->id,
-                'type' => $type,
+                'delivery_status' => CrmFollowupLog::DELIVERY_SENT,
                 'sent_at' => now(),
+                'error_message' => null,
                 'metadata' => [
                     'numero_orden' => $orden->numero_orden,
                     'message_id' => $message->id,
@@ -356,6 +429,10 @@ class CrmFollowupService
 
             return true;
         } catch (\Throwable $e) {
+            $log->update([
+                'delivery_status' => CrmFollowupLog::DELIVERY_UNCERTAIN,
+                'error_message' => 'Resultado incierto: ' . $e->getMessage(),
+            ]);
             Log::warning("CRMInbox follow-up ({$type}) error for orden #{$orden->id}: " . $e->getMessage());
 
             return false;

@@ -46,6 +46,9 @@ export interface CrmContact {
     notes: string | null;
     external_ref: string | null;
     last_interaction_at: string | null;
+    pipeline_stage?: 'lead' | 'qualified' | 'proposal' | 'won' | 'lost';
+    pipeline_lost_reason?: string | null;
+    pipeline_updated_at?: string | null;
 }
 
 export type ConversationStatus = 'open' | 'pending' | 'resolved';
@@ -133,7 +136,9 @@ export interface CrmScheduledMessage {
     reply_to_message_id: number | null;
     body: string;
     scheduled_for: string;
-    status: 'pending' | 'sent' | 'failed' | 'cancelled';
+    status: 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled';
+    attempt_count?: number;
+    error_message?: string | null;
     sender?: { id: number; name: string } | null;
     reply_to?: CrmReplyPreview | null;
 }
@@ -291,6 +296,7 @@ export interface CrmCsatSummary {
         pickup_reminder: number;
         csat_survey: number;
     };
+    followups_failed: number;
 }
 
 export interface CrmBotRuleRecord {

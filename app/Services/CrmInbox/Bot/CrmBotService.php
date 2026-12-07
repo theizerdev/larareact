@@ -6,6 +6,7 @@ use App\Models\CrmInbox\CrmBotRule;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
+use App\Models\CrmInbox\CrmConversationEvent;
 use App\Models\CrmInbox\CrmCsatResponse;
 use App\Models\CrmInbox\CrmMessage;
 use App\Models\CrmInbox\CrmTag;
@@ -15,6 +16,7 @@ use App\Services\CrmInbox\Bot\Contracts\BotEngineInterface;
 use App\Services\CrmInbox\CrmConversationLifecycleService;
 use App\Services\CrmInbox\CrmInboxService;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class CrmBotService
 {
@@ -37,6 +39,14 @@ class CrmBotService
 
         $setting = CrmBotSetting::resolveFor($conversation->empresa_id, $conversation->sucursal_id);
         $isAwaitingCsat = is_string($conversation->bot_state) && str_starts_with($conversation->bot_state, 'awaiting_csat:');
+        if (
+            $setting
+            && (! $setting->is_enabled || ! $setting->fallback_enabled)
+            && (int) ($conversation->bot_fallback_count ?? 0) > 0
+        ) {
+            $conversation->forceFill(['bot_fallback_count' => 0])->save();
+        }
+
         if (! $setting || (! $setting->is_enabled && ! ($isAwaitingCsat && $setting->csat_enabled))) {
             return null;
         }
@@ -71,6 +81,7 @@ class CrmBotService
         }
 
         $conversation->loadMissing('contact');
+        $fallbackCount = (int) ($conversation->bot_fallback_count ?? 0);
         $decision = $this->engine->evaluate($conversation, $incomingText, $setting, false);
         if ($decision === null || trim($decision['reply']) === '') {
             return null;
@@ -128,7 +139,8 @@ class CrmBotService
             $conversation->tags()->syncWithoutDetaching([$tag->id]);
         }
 
-        if (! empty($decision['internal_note'])) {
+        $isHandoff = ($decision['action'] ?? null) === 'handoff_human';
+        if (! empty($decision['internal_note']) && ! $isHandoff) {
             $this->crmInbox->sendMessage(
                 $conversation,
                 (string) $decision['internal_note'],
@@ -148,21 +160,64 @@ class CrmBotService
                     'source' => $decision['source'],
                     'action' => $decision['action'],
                     'rule_id' => $decision['rule_id'],
+                    'fallback_attempt' => ($decision['source'] ?? null) === 'fallback'
+                        ? $fallbackCount + 1
+                        : null,
                 ],
             ]
         );
 
-        if (($decision['action'] ?? null) === 'handoff_human') {
+        if ($botMessage->status !== 'failed') {
+            $conversation->forceFill([
+                'bot_fallback_count' => ($decision['source'] ?? null) === 'fallback'
+                    ? $fallbackCount + 1
+                    : 0,
+            ])->save();
+        }
+
+        if (($decision['source'] ?? null) === 'fallback' && $botMessage->status !== 'failed') {
+            CrmConversationEvent::create([
+                'empresa_id' => $conversation->empresa_id,
+                'conversation_id' => $conversation->id,
+                'actor_user_id' => null,
+                'event_type' => 'bot_fallback',
+                'reason' => 'El bot solicitó una aclaración para identificar la consulta.',
+                'metadata' => [
+                    'attempt' => $fallbackCount + 1,
+                    'inbound_message_id' => $inboundMessage->id,
+                    'bot_message_id' => $botMessage->id,
+                ],
+                'created_at' => now(),
+            ]);
+        }
+
+        if ($isHandoff) {
+            $handoffContext = $this->buildHandoffContext(
+                $conversation->fresh('contact'),
+                (string) ($decision['source'] ?? ''),
+            );
+            $internalNote = trim((string) ($decision['internal_note'] ?? ''));
+            $internalNote = trim($internalNote . "\n\n" . $this->formatHandoffContext($handoffContext));
+            $this->crmInbox->sendMessage(
+                $conversation->fresh(),
+                $internalNote,
+                null,
+                ['is_internal_note' => true],
+            );
+
             $conversation->forceFill(['bot_handoff_at' => now()])->save();
             $this->lifecycle->transition(
                 $conversation->fresh(),
                 CrmConversation::WORKFLOW_WAITING_INTERNAL,
                 null,
-                'Derivación del bot a un asesor',
+                $handoffContext['reason'],
                 [
                     'source' => 'bot_handoff',
                     'rule_id' => $decision['rule_id'] ?? null,
-                    'reason' => 'El bot derivó la conversación a atención humana.',
+                    'trigger_source' => $decision['source'] ?? null,
+                    'reason' => $handoffContext['reason'],
+                    'handoff_summary' => $handoffContext['summary'],
+                    'fallback_attempts' => $fallbackCount,
                     'inbound_message_id' => $inboundMessage->id,
                     'bot_message_id' => $botMessage->id,
                 ],
@@ -172,6 +227,103 @@ class CrmBotService
         $this->crmInbox->notifyConversationUpdated($conversation->fresh());
 
         return $botMessage;
+    }
+
+    /**
+     * @return array{
+     *     reason: string,
+     *     summary: string,
+     *     contact: array{name: string, phone: string},
+     *     captured_data: array<string, string>,
+     *     recent_messages: array<int, array{speaker: string, text: string}>
+     * }
+     */
+    private function buildHandoffContext(CrmConversation $conversation, string $source): array
+    {
+        $contact = $conversation->contact;
+        $reason = $source === 'fallback_escalation'
+            ? 'La consulta siguió sin identificarse después de solicitar una aclaración.'
+            : 'El bot derivó la conversación a atención humana.';
+        $customFields = $contact?->custom_fields ?? [];
+        $capturedData = [];
+
+        foreach ([
+            'Equipo' => 'cotizacion_dispositivo',
+            'Falla o servicio' => 'cotizacion_falla',
+        ] as $label => $key) {
+            $value = $customFields[$key] ?? null;
+            if (is_scalar($value) && trim((string) $value) !== '') {
+                $capturedData[$label] = Str::limit(trim((string) $value), 200);
+            }
+        }
+
+        $recentMessages = $conversation->messages()
+            ->whereIn('direction', [CrmMessage::DIRECTION_INBOUND, CrmMessage::DIRECTION_OUTBOUND])
+            ->orderByDesc('id')
+            ->limit(5)
+            ->get(['direction', 'sender_user_id', 'message_type', 'body'])
+            ->reverse()
+            ->values()
+            ->map(function (CrmMessage $message): array {
+                $text = trim(preg_replace('/\s+/u', ' ', (string) $message->body) ?? '');
+
+                return [
+                    'speaker' => $message->direction === CrmMessage::DIRECTION_INBOUND
+                        ? 'Cliente'
+                        : ($message->sender_user_id ? 'Agente' : 'Bot'),
+                    'text' => Str::limit($text !== '' ? $text : "[{$message->message_type}]", 240),
+                ];
+            })
+            ->all();
+
+        $summary = $reason;
+        if ($capturedData !== []) {
+            $summary .= ' Datos capturados: ' . collect($capturedData)
+                ->map(fn (string $value, string $label) => "{$label}: {$value}")
+                ->implode('; ') . '.';
+        }
+
+        return [
+            'reason' => $reason,
+            'summary' => $summary,
+            'contact' => [
+                'name' => (string) ($contact?->name ?: 'Sin nombre'),
+                'phone' => (string) ($contact?->phone ?: ''),
+            ],
+            'captured_data' => $capturedData,
+            'recent_messages' => $recentMessages,
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     reason: string,
+     *     summary: string,
+     *     contact: array{name: string, phone: string},
+     *     captured_data: array<string, string>,
+     *     recent_messages: array<int, array{speaker: string, text: string}>
+     * }  $context
+     */
+    private function formatHandoffContext(array $context): string
+    {
+        $lines = [
+            'Resumen para el asesor',
+            'Motivo: ' . $context['reason'],
+            'Contacto: ' . $context['contact']['name'] . ($context['contact']['phone'] !== '' ? ' · ' . $context['contact']['phone'] : ''),
+        ];
+
+        foreach ($context['captured_data'] as $label => $value) {
+            $lines[] = "{$label}: {$value}";
+        }
+
+        if ($context['recent_messages'] !== []) {
+            $lines[] = 'Mensajes recientes:';
+            foreach ($context['recent_messages'] as $message) {
+                $lines[] = $message['speaker'] . ': ' . $message['text'];
+            }
+        }
+
+        return implode("\n", $lines);
     }
 
     /**

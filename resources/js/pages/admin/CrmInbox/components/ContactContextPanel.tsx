@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import {
     Check,
+    CheckCircle2,
     ClipboardList,
     Copy,
     CornerDownLeft,
@@ -24,7 +25,7 @@ import {
     X,
     Zap,
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +34,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import type {
     CrmContact,
+    CrmAgent,
     CrmQuickReply,
     CrmTag,
     FixSaleContextData,
@@ -49,12 +51,15 @@ interface ContactContextPanelProps {
     loadingContext: boolean;
     currencySymbol?: string;
     tags: CrmTag[];
+    agents: CrmAgent[];
     quickReplies: CrmQuickReply[];
     onSaveContact: (payload: {
         name: string;
         email: string;
         notes: string;
         external_ref: string;
+        pipeline_stage: NonNullable<CrmContact['pipeline_stage']>;
+        pipeline_lost_reason: string;
     }) => Promise<void>;
     onPromoteToClient: () => Promise<void>;
     onInsertDraft: (text: string) => void;
@@ -66,7 +71,17 @@ interface ContactContextPanelProps {
     onOpenConversation: (id: number) => Promise<void>;
 }
 
-type ContextTab = 'fixsale' | 'history' | 'profile' | 'tools';
+type ContextTab = 'fixsale' | 'history' | 'profile' | 'tasks' | 'tools';
+
+interface ConversationTask {
+    id: number;
+    title: string;
+    status: 'open' | 'completed';
+    due_at: string | null;
+    assigned_user_id: number | null;
+    assigned_user: { id: number; name: string } | null;
+    is_overdue: boolean;
+}
 
 const TAG_SWATCHES = [
     '#10b981',
@@ -88,6 +103,7 @@ export default function ContactContextPanel({
     loadingContext,
     currencySymbol = '$',
     tags,
+    agents,
     quickReplies,
     onSaveContact,
     onPromoteToClient,
@@ -104,10 +120,18 @@ export default function ContactContextPanel({
     const [email, setEmail] = useState(contact?.email ?? '');
     const [notes, setNotes] = useState(contact?.notes ?? '');
     const [externalRef, setExternalRef] = useState(contact?.external_ref ?? '');
+    const [pipelineStage, setPipelineStage] = useState<NonNullable<CrmContact['pipeline_stage']>>(contact?.pipeline_stage ?? 'lead');
+    const [pipelineLostReason, setPipelineLostReason] = useState(contact?.pipeline_lost_reason ?? '');
     const [saving, setSaving] = useState(false);
     const [promoting, setPromoting] = useState(false);
     const [sendingDocKey, setSendingDocKey] = useState<string | null>(null);
     const [copiedPhone, setCopiedPhone] = useState(false);
+    const [tasks, setTasks] = useState<ConversationTask[]>([]);
+    const [taskTitle, setTaskTitle] = useState('');
+    const [taskDueAt, setTaskDueAt] = useState('');
+    const [taskAssignee, setTaskAssignee] = useState('');
+    const [taskError, setTaskError] = useState<string | null>(null);
+    const [taskBusy, setTaskBusy] = useState(false);
 
     const [newTagName, setNewTagName] = useState('');
     const [newTagColor, setNewTagColor] = useState(TAG_SWATCHES[0]);
@@ -118,7 +142,7 @@ export default function ContactContextPanel({
     const [qrBody, setQrBody] = useState('');
     const [creatingQr, setCreatingQr] = useState(false);
 
-    const contactSignature = `${contact?.id ?? ''}|${contact?.name ?? ''}|${contact?.email ?? ''}|${contact?.notes ?? ''}|${contact?.external_ref ?? ''}`;
+    const contactSignature = `${contact?.id ?? ''}|${contact?.name ?? ''}|${contact?.email ?? ''}|${contact?.notes ?? ''}|${contact?.external_ref ?? ''}|${contact?.pipeline_stage ?? ''}|${contact?.pipeline_lost_reason ?? ''}`;
     const [syncedSignature, setSyncedSignature] = useState(contactSignature);
 
     if (contactSignature !== syncedSignature) {
@@ -127,8 +151,42 @@ export default function ContactContextPanel({
         setEmail(contact?.email ?? '');
         setNotes(contact?.notes ?? '');
         setExternalRef(contact?.external_ref ?? '');
+        setPipelineStage(contact?.pipeline_stage ?? 'lead');
+        setPipelineLostReason(contact?.pipeline_lost_reason ?? '');
         setCopiedPhone(false);
     }
+
+    useEffect(() => {
+        if (!conversationId) {
+            return;
+        }
+
+        let cancelled = false;
+
+        fetch(`/admin/crm-inbox/api/conversations/${conversationId}/tasks`, {
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+        })
+            .then(async (response) => {
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.message || 'No se pudieron cargar las tareas.');
+                }
+                if (!cancelled) {
+                    setTaskError(null);
+                    setTasks(result.tasks ?? []);
+                }
+            })
+            .catch((error: unknown) => {
+                if (!cancelled) {
+                    setTaskError(error instanceof Error ? error.message : 'No se pudieron cargar las tareas.');
+                }
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [conversationId]);
 
     if (!contact) {
         return (
@@ -151,6 +209,9 @@ export default function ContactContextPanel({
         email !== (contact.email ?? '') ||
         notes !== (contact.notes ?? '') ||
         externalRef !== (contact.external_ref ?? '');
+    const isPipelineDirty =
+        pipelineStage !== (contact.pipeline_stage ?? 'lead') ||
+        pipelineLostReason !== (contact.pipeline_lost_reason ?? '');
 
     const hasPreQuote =
         Boolean(contact.custom_fields?.cotizacion_dispositivo) ||
@@ -173,9 +234,87 @@ export default function ContactContextPanel({
         setSaving(true);
 
         try {
-            await onSaveContact({ name, email, notes, external_ref: externalRef });
+            await onSaveContact({
+                name,
+                email,
+                notes,
+                external_ref: externalRef,
+                pipeline_stage: pipelineStage,
+                pipeline_lost_reason: pipelineLostReason,
+            });
         } finally {
             setSaving(false);
+        }
+    };
+
+    const handleCreateTask = async (event: React.FormEvent) => {
+        event.preventDefault();
+
+        if (!conversationId || !taskTitle.trim()) {
+            return;
+        }
+
+        setTaskBusy(true);
+
+        setTaskError(null);
+        try {
+            const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+            const response = await fetch(`/admin/crm-inbox/api/conversations/${conversationId}/tasks`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    title: taskTitle.trim(),
+                    due_at: taskDueAt ? new Date(taskDueAt).toISOString() : null,
+                    assigned_user_id: taskAssignee ? Number(taskAssignee) : null,
+                }),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.message || 'No se pudo crear la tarea.');
+            }
+
+            setTasks((current) => [result.task, ...current]);
+            setTaskTitle('');
+            setTaskDueAt('');
+            setTaskAssignee('');
+        } catch (error) {
+            setTaskError(error instanceof Error ? error.message : 'No se pudo crear la tarea.');
+        } finally {
+            setTaskBusy(false);
+        }
+    };
+
+    const toggleTask = async (task: ConversationTask) => {
+        setTaskBusy(true);
+
+        setTaskError(null);
+        try {
+            const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+            const response = await fetch(`/admin/crm-inbox/api/tasks/${task.id}`, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ status: task.status === 'open' ? 'completed' : 'open' }),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.message || 'No se pudo actualizar la tarea.');
+            }
+
+            setTasks((current) => current.map((item) => item.id === task.id ? result.task : item));
+        } catch (error) {
+            setTaskError(error instanceof Error ? error.message : 'No se pudo actualizar la tarea.');
+        } finally {
+            setTaskBusy(false);
         }
     };
 
@@ -305,6 +444,7 @@ export default function ContactContextPanel({
         },
         { key: 'profile', label: 'Perfil', icon: User },
         { key: 'history', label: 'Historial', icon: History, count: fixSaleContext?.conversation_history?.length || undefined },
+        { key: 'tasks', label: 'Tareas', icon: ClipboardList, count: tasks.filter((task) => task.status === 'open').length || undefined },
         { key: 'tools', label: 'Herramientas', icon: Sliders },
     ];
 
@@ -392,8 +532,8 @@ export default function ContactContextPanel({
                 </div>
             </div>
 
-            {/* Navegación interna en 3 pestañas limpias */}
-            <div className="grid grid-cols-3 border-b bg-muted/20 px-2 pt-1">
+            {/* Navegación interna del contexto CRM */}
+            <div className="grid grid-cols-3 gap-x-1 border-b bg-muted/20 px-2 pt-1">
                 {tabs.map((item) => {
                     const Icon = item.icon;
                     const active = activeTab === item.key;
@@ -403,17 +543,18 @@ export default function ContactContextPanel({
                             key={item.key}
                             type="button"
                             onClick={() => setActiveTab(item.key)}
+                            title={item.label}
                             className={cn(
-                                'flex items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-medium transition-colors',
+                                'flex min-w-0 items-center justify-center gap-1 border-b-2 px-1 py-2.5 text-[11px] font-medium transition-colors',
                                 active
                                     ? 'border-emerald-500 font-semibold text-foreground'
                                     : 'border-transparent text-muted-foreground hover:text-foreground',
                             )}
                         >
                             <Icon className="size-3.5 shrink-0" />
-                            <span>{item.label}</span>
+                            <span className="min-w-0 truncate whitespace-nowrap">{item.label}</span>
                             {item.count !== undefined && (
-                                <span className="rounded-full bg-emerald-500/15 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                     {item.count}
                                 </span>
                             )}
@@ -867,10 +1008,42 @@ export default function ContactContextPanel({
                             />
                         </div>
 
+                        <section className="space-y-3 rounded-xl border bg-muted/20 p-3.5">
+                            <div>
+                                <h4 className="text-xs font-semibold">Pipeline comercial</h4>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">Actualiza la etapa de esta oportunidad.</p>
+                            </div>
+                            <select
+                                aria-label="Etapa comercial"
+                                value={pipelineStage}
+                                onChange={(event) => setPipelineStage(event.target.value as NonNullable<CrmContact['pipeline_stage']>)}
+                                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                            >
+                                <option value="lead">Prospecto</option>
+                                <option value="qualified">Calificado</option>
+                                <option value="proposal">Propuesta</option>
+                                <option value="won">Ganado</option>
+                                <option value="lost">Perdido</option>
+                            </select>
+                            {pipelineStage === 'lost' && (
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs">Motivo de pérdida</Label>
+                                    <Textarea
+                                        value={pipelineLostReason}
+                                        onChange={(event) => setPipelineLostReason(event.target.value)}
+                                        rows={2}
+                                        maxLength={1000}
+                                        placeholder="Indica por qué no se concretó..."
+                                        className="resize-none text-sm"
+                                    />
+                                </div>
+                            )}
+                        </section>
+
                         <Button
                             type="submit"
                             className="h-9 w-full gap-1.5 text-xs font-medium"
-                            disabled={saving || !isProfileDirty}
+                            disabled={saving || (!isProfileDirty && !isPipelineDirty) || (pipelineStage === 'lost' && !pipelineLostReason.trim())}
                         >
                             {saving ? (
                                 <Loader2 className="size-3.5 animate-spin" />
@@ -880,6 +1053,81 @@ export default function ContactContextPanel({
                             {saving ? 'Guardando...' : 'Guardar cambios'}
                         </Button>
                     </form>
+                )}
+
+                {activeTab === 'tasks' && (
+                    <div className="space-y-4">
+                        <div>
+                            <h4 className="text-sm font-semibold">Tareas de seguimiento</h4>
+                            <p className="text-xs text-muted-foreground">Asigna responsables y fechas límite para este chat.</p>
+                        </div>
+                        {taskError && <p role="alert" className="rounded-md bg-rose-500/10 px-3 py-2 text-xs text-rose-700">{taskError}</p>}
+                        <form onSubmit={handleCreateTask} className="space-y-2.5 rounded-xl border bg-muted/20 p-3">
+                            <Input
+                                value={taskTitle}
+                                onChange={(event) => setTaskTitle(event.target.value)}
+                                maxLength={180}
+                                placeholder="Ej. Enviar cotización"
+                                className="h-9 text-sm"
+                                required
+                            />
+                            <select
+                                aria-label="Responsable de la tarea"
+                                value={taskAssignee}
+                                onChange={(event) => setTaskAssignee(event.target.value)}
+                                className="h-9 w-full rounded-md border bg-background px-3 text-xs"
+                            >
+                                <option value="">Sin responsable</option>
+                                {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                            </select>
+                            <Input
+                                type="datetime-local"
+                                aria-label="Fecha límite"
+                                value={taskDueAt}
+                                onChange={(event) => setTaskDueAt(event.target.value)}
+                                className="h-9 text-xs"
+                            />
+                            <Button type="submit" size="sm" className="w-full gap-1.5" disabled={taskBusy || !taskTitle.trim()}>
+                                {taskBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                                Crear tarea
+                            </Button>
+                        </form>
+                        <div className="space-y-2">
+                            {tasks.length === 0 ? (
+                                <div className="rounded-xl border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
+                                    No hay tareas para esta conversación.
+                                </div>
+                            ) : tasks.map((task) => {
+                                const overdue = task.is_overdue;
+
+                                return (
+                                    <div key={task.id} className="flex items-start gap-2.5 rounded-xl border p-3">
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="size-7 shrink-0"
+                                            title={task.status === 'open' ? 'Marcar completada' : 'Reabrir tarea'}
+                                            disabled={taskBusy}
+                                            onClick={() => void toggleTask(task)}
+                                        >
+                                            {task.status === 'completed'
+                                                ? <CheckCircle2 className="size-4 text-emerald-600" />
+                                                : <span className="size-4 rounded-full border-2 border-muted-foreground/50" />}
+                                        </Button>
+                                        <div className="min-w-0 flex-1">
+                                            <p className={cn('text-xs font-medium', task.status === 'completed' && 'text-muted-foreground line-through')}>{task.title}</p>
+                                            <p className="mt-1 text-[11px] text-muted-foreground">
+                                                {task.assigned_user?.name || 'Sin responsable'}
+                                                {task.due_at ? ` · ${new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(task.due_at))}` : ' · Sin vencimiento'}
+                                            </p>
+                                        </div>
+                                        {overdue && <Badge variant="outline" className="border-rose-500/40 text-[10px] text-rose-700">Vencida</Badge>}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
                 )}
 
                 {/* TAB 3: HERRAMIENTAS (ETIQUETAS Y RESPUESTAS RÁPIDAS) */}

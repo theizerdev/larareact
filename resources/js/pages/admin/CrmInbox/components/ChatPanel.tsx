@@ -115,6 +115,7 @@ interface ChatPanelProps {
         replyToMessageId?: number | null;
     }) => Promise<boolean>;
     onCancelScheduledMessage?: (id: number) => Promise<void>;
+    onRetryScheduledMessage?: (id: number) => Promise<void>;
     onReactToMessage?: (messageId: number, emoji: string) => Promise<void>;
     onForwardMessage?: (
         messageId: number,
@@ -301,6 +302,7 @@ export default function ChatPanel({
     scheduledMessages = [],
     onScheduleMessage,
     onCancelScheduledMessage,
+    onRetryScheduledMessage,
     onReactToMessage,
     onForwardMessage,
     onSendLocation,
@@ -1608,8 +1610,14 @@ export default function ChatPanel({
                                 >
                                     <div className="min-w-0 flex-1 space-y-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                                            <Clock className="size-3 shrink-0" />
+                                            {sm.status === 'failed' ? (
+                                                <AlertCircle className="size-3 shrink-0 text-rose-500" />
+                                            ) : (
+                                                <Clock className="size-3 shrink-0" />
+                                            )}
                                             <span>{formatScheduledDateTime(sm.scheduled_for)}</span>
+                                            {sm.status === 'failed' && <span className="text-rose-600">· Fallido</span>}
+                                            {sm.status === 'processing' && <span>· Enviando</span>}
                                             {sm.sender?.name && (
                                                 <span className="font-normal text-muted-foreground">
                                                     · {sm.sender.name}
@@ -1617,7 +1625,24 @@ export default function ChatPanel({
                                             )}
                                         </div>
                                         <p className="line-clamp-2 text-foreground/90">{sm.body}</p>
+                                        {sm.error_message && (
+                                            <p className="line-clamp-2 text-[10px] text-rose-600" title={sm.error_message}>
+                                                {sm.error_message}
+                                            </p>
+                                        )}
                                     </div>
+                                    {sm.status === 'failed' && onRetryScheduledMessage && (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="size-7 shrink-0 text-muted-foreground hover:text-emerald-600"
+                                            title="Reintentar envío"
+                                            onClick={() => onRetryScheduledMessage(sm.id)}
+                                        >
+                                            <RefreshCw className="size-3.5" />
+                                        </Button>
+                                    )}
                                     {onCancelScheduledMessage && (
                                         <Button
                                             type="button"
@@ -1626,6 +1651,7 @@ export default function ChatPanel({
                                             className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
                                             title="Cancelar envío programado"
                                             onClick={() => onCancelScheduledMessage(sm.id)}
+                                            disabled={sm.status !== 'pending'}
                                         >
                                             <Trash2 className="size-3.5" />
                                         </Button>

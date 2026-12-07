@@ -1210,8 +1210,8 @@ setSimInput('');
                                     </SectionCard>
 
                                     <SectionCard
-                                        title="Respuesta cuando no entiende"
-                                        description="Se envía si ningún menú ni regla coincide con el mensaje."
+                                        title="Pregunta de aclaración"
+                                        description="Se envía cuando ninguna opción o regla coincide. Si el siguiente mensaje tampoco se reconoce, el bot deriva la conversación a un asesor."
                                         action={
                                             <Switch
                                                 checked={setting.fallback_enabled}
@@ -1226,6 +1226,9 @@ setSimInput('');
                                             className="text-sm"
                                             disabled={!setting.fallback_enabled}
                                         />
+                                        <p className="text-xs text-muted-foreground">
+                                            Conviene pedir un detalle concreto y ofrecer opciones breves. La derivación usa el mensaje configurado arriba.
+                                        </p>
                                     </SectionCard>
                                 </div>
                             )}
@@ -1432,6 +1435,11 @@ setSimInput('');
                                                     {(csatSummary?.followups_sent.budget_reminder ?? 0) +
                                                         (csatSummary?.followups_sent.pickup_reminder ?? 0)}
                                                 </p>
+                                                {(csatSummary?.followups_failed ?? 0) > 0 && (
+                                                    <p className="mt-1 text-[10px] text-destructive">
+                                                        {csatSummary?.followups_failed} por revisar
+                                                    </p>
+                                                )}
                                             </div>
                                             <div className="rounded-xl border bg-background p-3.5">
                                                 <p className="text-[11px] text-muted-foreground">

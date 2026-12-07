@@ -19,6 +19,9 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::post('/api/conversations', [CrmInboxController::class, 'startConversation'])->name('conversations.start');
         Route::post('/api/conversations/bulk-update', [CrmInboxController::class, 'bulkUpdateConversations'])->name('conversations.bulk-update');
         Route::get('/api/conversations/{conversation}', [CrmInboxController::class, 'showConversation'])->name('conversations.show');
+        Route::get('/api/conversations/{conversation}/tasks', [CrmInboxController::class, 'conversationTasks'])->name('conversations.tasks');
+        Route::post('/api/conversations/{conversation}/tasks', [CrmInboxController::class, 'storeConversationTask'])->name('conversations.tasks.store');
+        Route::patch('/api/tasks/{task}', [CrmInboxController::class, 'updateConversationTask'])->name('tasks.update');
         Route::patch('/api/conversations/{conversation}', [CrmInboxController::class, 'updateConversation'])->name('conversations.update');
         Route::get('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'messages'])->name('conversations.messages');
         Route::post('/api/conversations/{conversation}/messages', [CrmInboxController::class, 'sendMessage'])->name('conversations.send');
@@ -26,6 +29,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
         Route::post('/api/conversations/{conversation}/send-location', [CrmInboxController::class, 'sendLocation'])->name('conversations.send-location');
         Route::post('/api/conversations/{conversation}/scheduled-messages', [CrmInboxController::class, 'storeScheduledMessage'])->name('conversations.scheduled.store');
         Route::delete('/api/scheduled-messages/{scheduledMessage}', [CrmInboxController::class, 'cancelScheduledMessage'])->name('scheduled.cancel');
+        Route::post('/api/scheduled-messages/{scheduledMessage}/retry', [CrmInboxController::class, 'retryScheduledMessage'])->name('scheduled.retry');
         Route::post('/api/messages/{message}/react', [CrmInboxController::class, 'reactToMessage'])->name('messages.react');
         Route::post('/api/messages/{message}/forward', [CrmInboxController::class, 'forwardMessage'])->name('messages.forward');
         Route::post('/api/messages/{message}/retry', [CrmInboxController::class, 'retryFailedMessage'])->name('messages.retry');

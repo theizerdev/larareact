@@ -6,6 +6,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class CrmFollowupLog extends CrmInboxModel
 {
+    public const DELIVERY_PROCESSING = 'processing';
+    public const DELIVERY_SENT = 'sent';
+    public const DELIVERY_FAILED = 'failed';
+    public const DELIVERY_UNCERTAIN = 'uncertain';
+
     public const TYPE_BUDGET_REMINDER = 'budget_reminder';
     public const TYPE_PICKUP_REMINDER = 'pickup_reminder';
     public const TYPE_CSAT_SURVEY = 'csat_survey';
@@ -19,6 +24,9 @@ class CrmFollowupLog extends CrmInboxModel
         'conversation_id',
         'type',
         'sent_at',
+        'delivery_status',
+        'error_message',
+        'attempt_count',
         'metadata',
     ];
 
@@ -27,6 +35,7 @@ class CrmFollowupLog extends CrmInboxModel
         return [
             'sent_at' => 'datetime',
             'metadata' => 'array',
+            'attempt_count' => 'integer',
         ];
     }
 

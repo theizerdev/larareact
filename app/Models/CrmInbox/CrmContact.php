@@ -20,6 +20,9 @@ class CrmContact extends CrmInboxModel
         'notes',
         'external_ref',
         'last_interaction_at',
+        'pipeline_stage',
+        'pipeline_lost_reason',
+        'pipeline_updated_at',
     ];
 
     protected function casts(): array
@@ -27,6 +30,7 @@ class CrmContact extends CrmInboxModel
         return [
             'custom_fields' => 'array',
             'last_interaction_at' => 'datetime',
+            'pipeline_updated_at' => 'datetime',
         ];
     }
 

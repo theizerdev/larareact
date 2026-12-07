@@ -3,6 +3,7 @@
 namespace App\Services\CrmInbox;
 
 use App\Models\CrmInbox\CrmScheduledMessage;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
@@ -26,6 +27,15 @@ class CrmScheduledMessageService
             return $stats;
         }
 
+        CrmScheduledMessage::query()
+            ->where('status', CrmScheduledMessage::STATUS_PROCESSING)
+            ->when($empresaId !== null, fn ($q) => $q->where('empresa_id', $empresaId))
+            ->where('last_attempt_at', '<=', now()->subMinutes(15))
+            ->update([
+                'status' => CrmScheduledMessage::STATUS_FAILED,
+                'error_message' => 'Resultado incierto: el proceso se interrumpió durante el envío. Verifica WhatsApp antes de reintentar.',
+            ]);
+
         $due = CrmScheduledMessage::query()
             ->with('conversation.contact')
             ->where('status', CrmScheduledMessage::STATUS_PENDING)
@@ -36,6 +46,20 @@ class CrmScheduledMessageService
             ->get();
 
         foreach ($due as $item) {
+            $claimed = CrmScheduledMessage::query()
+                ->whereKey($item->id)
+                ->where('status', CrmScheduledMessage::STATUS_PENDING)
+                ->update([
+                    'status' => CrmScheduledMessage::STATUS_PROCESSING,
+                    'attempt_count' => DB::raw('attempt_count + 1'),
+                    'last_attempt_at' => now(),
+                    'error_message' => null,
+                ]);
+
+            if ($claimed !== 1) {
+                continue;
+            }
+
             if (! $item->conversation || ! $item->conversation->contact) {
                 $item->update([
                     'status' => CrmScheduledMessage::STATUS_FAILED,

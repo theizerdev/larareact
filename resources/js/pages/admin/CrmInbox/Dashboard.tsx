@@ -40,6 +40,8 @@ interface DashboardData {
         average_waiting_internal_minutes: number | null;
         reopened_conversations: number;
         bot_handoffs: number;
+        bot_replies: number;
+        bot_fallbacks: number;
         sla_overdue: number;
         sla_minutes: number;
         agent_resolved: number;
@@ -53,7 +55,11 @@ interface DashboardData {
     };
     trend: Array<{ label: string; inbound: number; outbound: number }>;
     agentStats: Array<{ name: string; assigned: number; open: number; resolved: number }>;
-    lineStats: Array<{ name: string; phone: string | null; status: string; active: boolean }>;
+    lineStats: Array<{ name: string; phone: string | null; status: string; active: boolean; queue_paused: boolean; last_connected_at: string | null }>;
+    pipelineStats: Array<{ stage: string; label: string; total: number }>;
+    messageExceptions: Array<{ id: number; conversation_id: number; contact_name: string | null; body: string | null; error: string | null; created_at: string | null }>;
+    scheduledMessageExceptions: Array<{ id: number; conversation_id: number; contact_name: string | null; body: string; error: string | null; created_at: string | null }>;
+    slaAlerts: Array<{ conversation_id: number; contact_name: string | null; assigned_user: string | null; severity: 'warning' | 'critical'; created_at: string | null }>;
     csat: { total_responses: number; average_rating: number };
     generatedAt: string;
 }
@@ -62,6 +68,7 @@ interface Props {
     initialData: DashboardData;
     initialPeriod: 7 | 30;
     empresaId: number;
+    canAccessWhatsapp: boolean;
 }
 
 const numberFormatter = new Intl.NumberFormat('es');
@@ -74,12 +81,14 @@ function formatTime(value: string): string {
     return new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(value));
 }
 
-export default function Dashboard({ initialData, initialPeriod, empresaId }: Props) {
+export default function Dashboard({ initialData, initialPeriod, empresaId, canAccessWhatsapp }: Props) {
     const [data, setData] = useState(initialData);
     const [period, setPeriod] = useState<7 | 30>(initialPeriod);
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [realtime, setRealtime] = useState<'connected' | 'connecting' | 'fallback'>('connecting');
     const [refreshError, setRefreshError] = useState<string | null>(null);
+    const [exceptionAction, setExceptionAction] = useState<string | null>(null);
+    const [exceptionError, setExceptionError] = useState<string | null>(null);
 
     const refresh = useCallback(async (selectedPeriod: 7 | 30, showSpinner = false) => {
         if (showSpinner) setIsRefreshing(true);
@@ -102,6 +111,32 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
             setIsRefreshing(false);
         }
     }, []);
+
+    const retryException = useCallback(async (type: 'message' | 'scheduled', id: number) => {
+        const key = `${type}-${id}`;
+        setExceptionAction(key);
+        setExceptionError(null);
+        try {
+            const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+            const response = await fetch(
+                `/admin/crm-inbox/api/${type === 'message' ? 'messages' : 'scheduled-messages'}/${id}/retry`,
+                {
+                    method: 'POST',
+                    headers: { Accept: 'application/json', ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}) },
+                    credentials: 'same-origin',
+                },
+            );
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.message || 'No se pudo reintentar el envío.');
+            }
+            await refresh(period);
+        } catch (error) {
+            setExceptionError(error instanceof Error ? error.message : 'No se pudo reintentar el envío.');
+        } finally {
+            setExceptionAction(null);
+        }
+    }, [period, refresh]);
 
     useEffect(() => {
         const echo = getEcho();
@@ -337,7 +372,7 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
                             {data.lineStats.length === 0 ? (
                                 <p className="text-sm text-muted-foreground">No hay líneas de WhatsApp configuradas.</p>
                             ) : data.lineStats.map((line) => {
-                                const connected = line.status === 'connected';
+                                const connected = line.status === 'connected' && line.active;
                                 const connecting = ['connecting', 'qr_ready'].includes(line.status);
                                 const StatusIcon = connected ? Wifi : connecting ? Radio : WifiOff;
                                 return (
@@ -345,17 +380,23 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
                                         <div className="min-w-0">
                                             <p className="truncate text-sm font-medium">{line.name}</p>
                                             <p className="text-xs text-muted-foreground">{line.phone || 'Sin número vinculado'}</p>
+                                            {line.queue_paused && <p className="text-[11px] text-amber-700">Cola pausada</p>}
                                         </div>
                                         <Badge variant="outline" className={cn(
                                             'shrink-0 gap-1.5',
                                             connected ? 'border-emerald-500/40 text-emerald-700' : connecting ? 'border-amber-500/40 text-amber-700' : 'text-muted-foreground',
                                         )}>
                                             <StatusIcon className="size-3" />
-                                            {connected ? 'Conectada' : connecting ? 'En proceso' : 'Desconectada'}
+                                            {connected ? 'Conectada' : connecting ? 'En proceso' : line.status === 'connected' ? 'Inactiva' : 'Desconectada'}
                                         </Badge>
                                     </div>
                                 );
                             })}
+                            {canAccessWhatsapp && (
+                                <Button asChild size="sm" variant="outline" className="w-full">
+                                    <Link href="/admin/integrations/whatsapp">Abrir diagnóstico y líneas</Link>
+                                </Button>
+                            )}
                         </CardContent>
                     </Card>
 
@@ -388,6 +429,14 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
                                     <p className="text-xs text-muted-foreground">Derivados por bot</p>
                                     <p className="mt-1 text-xl font-semibold">{formatNumber(data.metrics.bot_handoffs)}</p>
                                 </div>
+                                <div className="rounded-lg bg-muted/50 p-3">
+                                    <p className="text-xs text-muted-foreground">Respuestas automáticas</p>
+                                    <p className="mt-1 text-xl font-semibold">{formatNumber(data.metrics.bot_replies)}</p>
+                                </div>
+                                <div className="rounded-lg bg-muted/50 p-3">
+                                    <p className="text-xs text-muted-foreground">Respuestas de fallback</p>
+                                    <p className="mt-1 text-xl font-semibold">{formatNumber(data.metrics.bot_fallbacks)}</p>
+                                </div>
                                 <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
                                     <span>Resolución promedio <strong className="block text-sm text-foreground">{data.metrics.average_resolution_minutes === null ? '—' : `${formatNumber(data.metrics.average_resolution_minutes)} min`}</strong></span>
                                     <span>Reaperturas <strong className="block text-sm text-foreground">{formatNumber(data.metrics.reopened_conversations)}</strong></span>
@@ -412,6 +461,98 @@ export default function Dashboard({ initialData, initialPeriod, empresaId }: Pro
                                 <span className="flex items-center gap-2 text-muted-foreground"><Users className="size-4 text-indigo-600" />Pendientes</span>
                                 <strong className="text-right">{formatNumber(data.metrics.pending_conversations)}</strong>
                             </div>
+                        </CardContent>
+                    </Card>
+                </div>
+
+                <div className="grid gap-4 xl:grid-cols-3">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2"><TriangleAlert className="size-4 text-rose-600" />Incidencias de mensajería</CardTitle>
+                            <CardDescription>Mensajes con error que requieren revisión o reintento</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
+                            {exceptionError && <p role="alert" className="rounded-md bg-rose-500/10 px-3 py-2 text-xs text-rose-700">{exceptionError}</p>}
+                            {data.messageExceptions.length === 0 && data.scheduledMessageExceptions.length === 0 ? (
+                                <p className="py-4 text-center text-sm text-muted-foreground">No hay mensajes fallidos pendientes.</p>
+                            ) : (
+                                <>
+                                    {data.messageExceptions.map((item) => {
+                                        const key = `message-${item.id}`;
+                                        return (
+                                            <div key={key} className="flex items-start gap-3 rounded-lg border px-3 py-2.5">
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="text-xs font-semibold">{item.contact_name || 'Contacto'} · Mensaje fallido</p>
+                                                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.error || item.body || 'Error de entrega sin detalle'}</p>
+                                                </div>
+                                                <Button size="sm" variant="outline" disabled={exceptionAction !== null} onClick={() => void retryException('message', item.id)}>
+                                                    <RefreshCw className={cn('mr-1.5 size-3.5', exceptionAction === key && 'animate-spin')} />Reintentar
+                                                </Button>
+                                            </div>
+                                        );
+                                    })}
+                                    {data.scheduledMessageExceptions.map((item) => {
+                                        const key = `scheduled-${item.id}`;
+                                        return (
+                                            <div key={key} className="flex items-start gap-3 rounded-lg border px-3 py-2.5">
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="text-xs font-semibold">{item.contact_name || 'Contacto'} · Programado fallido</p>
+                                                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.error || item.body}</p>
+                                                </div>
+                                                <Button size="sm" variant="outline" disabled={exceptionAction !== null} onClick={() => void retryException('scheduled', item.id)}>
+                                                    <RefreshCw className={cn('mr-1.5 size-3.5', exceptionAction === key && 'animate-spin')} />Reintentar
+                                                </Button>
+                                            </div>
+                                        );
+                                    })}
+                                </>
+                            )}
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-amber-600" />Alertas y escalaciones SLA</CardTitle>
+                            <CardDescription>Conversaciones que rebasaron los umbrales de primera respuesta en las últimas 24 horas</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-2">
+                            {data.slaAlerts.length === 0 ? (
+                                <p className="py-4 text-center text-sm text-muted-foreground">Sin nuevas escalaciones SLA.</p>
+                            ) : data.slaAlerts.map((alert, index) => (
+                                <div key={`${alert.conversation_id}-${alert.severity}-${alert.created_at}-${index}`} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-medium">{alert.contact_name || `Conversación #${alert.conversation_id}`}</p>
+                                        <p className="text-xs text-muted-foreground">Responsable: {alert.assigned_user || 'Sin asignar'}</p>
+                                    </div>
+                                    <Badge variant="outline" className={alert.severity === 'critical' ? 'border-rose-500/40 text-rose-700' : 'border-amber-500/40 text-amber-700'}>
+                                        {alert.severity === 'critical' ? 'Crítico' : 'Advertencia'}
+                                    </Badge>
+                                </div>
+                            ))}
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2"><Users className="size-4 text-indigo-600" />Pipeline comercial</CardTitle>
+                            <CardDescription>Etapas actuales de los contactos CRM</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
+                            {data.pipelineStats.map((item) => {
+                                const total = data.pipelineStats.reduce((sum, stage) => sum + stage.total, 0);
+                                const percent = total > 0 ? item.total / total * 100 : 0;
+                                return (
+                                    <div key={item.stage} className="space-y-1.5">
+                                        <div className="flex items-center justify-between text-xs">
+                                            <span className="text-muted-foreground">{item.label}</span>
+                                            <strong>{formatNumber(item.total)}</strong>
+                                        </div>
+                                        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                                            <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
+                                        </div>
+                                    </div>
+                                );
+                            })}
                         </CardContent>
                     </Card>
                 </div>

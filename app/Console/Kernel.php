@@ -65,6 +65,12 @@ class Kernel extends ConsoleKernel
             ->withoutOverlapping()
             ->onOneServer();
 
+        $schedule->command('crm-inbox:escalate-sla')
+            ->everyFiveMinutes()
+            ->timezone('America/Caracas')
+            ->withoutOverlapping()
+            ->onOneServer();
+
         // Reenvío automático de mensajes fallidos cada hora
         $schedule->command('whatsapp:schedule-retry')
             ->hourly()

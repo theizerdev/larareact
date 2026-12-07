@@ -165,10 +165,24 @@ class RuleBasedBotEngine implements BotEngineInterface
             return $this->buildWelcomeDecision($conversation, $setting, $menuOptions);
         }
 
-        // 7. Respuesta Fallback
-        if ($setting->fallback_enabled && ! empty($setting->fallback_message)) {
+        // 7. Aclaración única y derivación si el siguiente mensaje tampoco coincide
+        if ($setting->fallback_enabled) {
+            if ((int) ($conversation->bot_fallback_count ?? 0) > 0) {
+                return $this->executeAction(
+                    actionType: 'handoff_human',
+                    customText: '',
+                    conversation: $conversation,
+                    setting: $setting,
+                    source: 'fallback_escalation',
+                );
+            }
+
+            $fallbackMessage = trim((string) $setting->fallback_message) !== ''
+                ? (string) $setting->fallback_message
+                : CrmBotSetting::defaultsForEmpresa($conversation->empresa_id)['fallback_message'];
+
             return $this->makeDecision(
-                reply: $this->interpolate((string) $setting->fallback_message, $conversation, $setting),
+                reply: $this->interpolate($fallbackMessage, $conversation, $setting),
                 source: 'fallback',
                 action: 'fallback',
             );
@@ -511,7 +525,9 @@ class RuleBasedBotEngine implements BotEngineInterface
             assignTagId: $assignTagId,
             assignTagName: $assignTagId ? null : 'Atención Humana',
             assignUserId: $assignUserId,
-            internalNote: '🤖 El cliente solicitó hablar con un asesor. El bot quedó pausado automáticamente.',
+            internalNote: $source === 'fallback_escalation'
+                ? '🤖 El bot derivó la consulta tras no poder identificarla después de una aclaración.'
+                : '🤖 El cliente solicitó hablar con un asesor. El bot quedó pausado automáticamente.',
         );
     }
 
