@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Cliente;
+use App\Models\CrmInbox\CrmBotDraft;
 use App\Models\Empresa;
 use App\Models\InventoryMovement;
 use App\Models\Marca;
@@ -519,10 +520,12 @@ class ReparacionController extends Controller
 
         $prefill = [
             'cliente_id' => $request->input('cliente_id'),
+            'crm_contact_id' => $request->filled('crm_contact_id') ? $request->integer('crm_contact_id') : null,
             'cliente_nombre' => (string) $request->input('cliente_nombre', ''),
             'cliente_telefono' => (string) $request->input('cliente_telefono', ''),
             'dispositivo' => (string) $request->input('dispositivo', ''),
             'descripcion_falla' => (string) $request->input('descripcion_falla', ''),
+            'crm_bot_draft_id' => null,
             'evidencias_fotos' => [
                 'frente' => '',
                 'trasero' => '',
@@ -609,6 +612,21 @@ class ReparacionController extends Controller
             } catch (\Throwable) {
                 // silencioso si tabla crm_contacts no existe
             }
+        }
+
+        if ($request->filled('crm_bot_draft_id')) {
+            $draft = CrmBotDraft::query()
+                ->where('empresa_id', $empresaId)
+                ->where('contact_id', $request->integer('crm_contact_id'))
+                ->where('type', 'repair')
+                ->where('status', 'draft')
+                ->findOrFail($request->integer('crm_bot_draft_id'));
+            $draftPayload = $draft->payload ?? [];
+            $prefill['crm_bot_draft_id'] = $draft->id;
+            $prefill['cliente_nombre'] = (string) ($draftPayload['customer_name'] ?? $prefill['cliente_nombre']);
+            $prefill['cliente_telefono'] = (string) ($draftPayload['customer_phone'] ?? $prefill['cliente_telefono']);
+            $prefill['dispositivo'] = (string) ($draftPayload['device'] ?? $prefill['dispositivo']);
+            $prefill['descripcion_falla'] = (string) ($draftPayload['issue'] ?? $prefill['descripcion_falla']);
         }
 
         return Inertia::render('admin/Reparaciones/Create', [
@@ -866,6 +884,8 @@ class ReparacionController extends Controller
     {
         $validated = $request->validate([
             'cliente_id' => 'nullable|exists:clientes,id',
+            'crm_contact_id' => 'nullable|integer',
+            'crm_bot_draft_id' => 'nullable|integer',
             'cliente_nombre' => 'required|string|max:255',
             'cliente_telefono' => 'nullable|string|max:50',
             'tipo_dispositivo' => 'required|string|max:255',
@@ -891,6 +911,17 @@ class ReparacionController extends Controller
 
         $user = auth()->user();
         $empresaId = $user->empresa_id;
+        $crmBotDraft = null;
+        if (! empty($validated['crm_bot_draft_id'])) {
+            $crmBotDraft = CrmBotDraft::query()
+                ->where('empresa_id', $empresaId)
+                ->where('contact_id', (int) ($validated['crm_contact_id'] ?? 0))
+                ->where('type', 'repair')
+                ->where('status', 'draft')
+                ->findOrFail((int) $validated['crm_bot_draft_id']);
+            unset($validated['crm_bot_draft_id']);
+        }
+        unset($validated['crm_contact_id']);
         $sucursalId = !empty($validated['sucursal_id']) ? (int) $validated['sucursal_id'] : $user->sucursal_id;
 
         if (!empty($validated['sucursal_id'])) {
@@ -969,6 +1000,13 @@ class ReparacionController extends Controller
         ]);
 
         $orden = OrdenReparacion::create($ordenData);
+        if ($crmBotDraft) {
+            $crmBotDraft->update([
+                'status' => 'converted',
+                'converted_record_id' => $orden->id,
+                'status_changed_by' => $user->id,
+            ]);
+        }
 
         // Registrar ingreso a la Caja Chica abierta si se especificó un anticipo de recepción
         if ($anticipo > 0) {

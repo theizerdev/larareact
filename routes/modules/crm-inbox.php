@@ -36,6 +36,7 @@ Route::middleware(['auth', 'verified'])->prefix('crm-inbox')->name('crm-inbox.')
 
         Route::get('/api/contacts/{contact}/context', [CrmInboxController::class, 'contactContext'])->name('contacts.context');
         Route::patch('/api/contacts/{contact}', [CrmInboxController::class, 'updateContact'])->name('contacts.update');
+        Route::patch('/api/bot-drafts/{draft}/status', [CrmInboxController::class, 'updateBotDraftStatus'])->name('bot-drafts.status');
         Route::post('/api/contacts/{contact}/promote-client', [CrmInboxController::class, 'promoteContactToClient'])->name('contacts.promote-client');
 
         Route::post('/api/tags', [CrmInboxController::class, 'storeTag'])->name('tags.store');

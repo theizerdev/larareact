@@ -25,6 +25,7 @@ class SaleRequest extends FormRequest
             'cliente_nombre' => ['nullable', 'string', 'max:255'],
             'cliente_id' => ['nullable', 'integer', 'exists:clientes,id'],
             'empleado_id' => ['nullable', 'integer', 'exists:empleados,id'],
+            'crm_bot_draft_id' => ['nullable', 'integer'],
             'metodo_pago' => ['nullable', 'string', 'max:50'],
             'impuesto' => ['nullable', 'numeric', 'min:0'],
             'descuento' => ['nullable', 'numeric', 'min:0'],

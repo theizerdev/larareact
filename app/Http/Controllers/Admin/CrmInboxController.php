@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
 use App\Models\CrmInbox\CrmBotRule;
+use App\Models\CrmInbox\CrmBotDraft;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
@@ -1532,6 +1533,12 @@ class CrmInboxController extends Controller
     {
         $this->authorizeEmpresa($request, $contact->empresa_id);
         $fixSaleContext = $this->crmInbox->enrichContactContext($contact);
+        $fixSaleContext['bot_drafts'] = CrmBotDraft::query()
+            ->where('empresa_id', $contact->empresa_id)
+            ->where('contact_id', $contact->id)
+            ->orderByDesc('id')
+            ->limit(20)
+            ->get();
         $fixSaleContext['conversation_history'] = CrmConversation::query()
             ->where('empresa_id', $contact->empresa_id)
             ->where('contact_id', $contact->id)
@@ -1554,6 +1561,26 @@ class CrmInboxController extends Controller
             'contact' => $contact,
             'fixsale_context' => $fixSaleContext,
         ]);
+    }
+
+    public function updateBotDraftStatus(Request $request, CrmBotDraft $draft): JsonResponse
+    {
+        $this->authorizeEmpresa($request, $draft->empresa_id);
+
+        $validated = $request->validate([
+            'status' => ['required', 'in:draft,no_show,cancelled'],
+        ]);
+
+        if ($draft->status === 'converted') {
+            return response()->json(['message' => 'Un borrador convertido no se puede modificar.'], 409);
+        }
+
+        $draft->update([
+            'status' => $validated['status'],
+            'status_changed_by' => $request->user()?->id,
+        ]);
+
+        return response()->json(['ok' => true, 'draft' => $draft->fresh()]);
     }
 
     public function updateContact(Request $request, CrmContact $contact): JsonResponse

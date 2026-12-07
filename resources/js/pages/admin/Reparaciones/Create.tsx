@@ -106,6 +106,8 @@ interface CartServicio {
 
 interface PrefillData {
     cliente_id?: string | number | null;
+    crm_contact_id?: number | null;
+    crm_bot_draft_id?: number | null;
     cliente_nombre?: string;
     cliente_telefono?: string;
     dispositivo?: string;
@@ -665,6 +667,8 @@ export default function CreateReparacion({
 
     const { data, setData, post, processing, errors, transform } = useForm({
         cliente_id: matchedPrefillCliente ? String(matchedPrefillCliente.id) : (prefill?.cliente_id ? String(prefill.cliente_id) : ''),
+        crm_contact_id: prefill?.crm_contact_id ?? null,
+        crm_bot_draft_id: prefill?.crm_bot_draft_id ?? null,
         cliente_nombre: matchedPrefillCliente?.nombre || prefill?.cliente_nombre || '',
         cliente_telefono: matchedPrefillCliente?.telefono || prefill?.cliente_telefono || '',
         tipo_dispositivo: prefillDevice ? 'Smartphone' : '',

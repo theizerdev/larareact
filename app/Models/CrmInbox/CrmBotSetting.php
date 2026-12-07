@@ -123,6 +123,7 @@ class CrmBotSetting extends CrmInboxModel
                 ['key' => '3', 'label' => 'Dirección y horarios', 'action_type' => 'branch_info', 'response_text' => ''],
                 ['key' => '4', 'label' => 'Hablar con un asesor', 'action_type' => 'handoff_human', 'response_text' => ''],
                 ['key' => '5', 'label' => 'Solicitar cotización de reparación', 'action_type' => 'lead_capture', 'response_text' => ''],
+                ['key' => '6', 'label' => 'Crear pre-venta en borrador', 'action_type' => 'sale_draft', 'response_text' => ''],
             ],
             'budget_reminder_enabled' => false,
             'budget_reminder_hours' => 24,

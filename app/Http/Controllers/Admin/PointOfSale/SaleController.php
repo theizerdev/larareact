@@ -7,6 +7,7 @@ use App\Http\Requests\Admin\SaleRequest;
 use App\Http\Resources\SaleResource;
 use App\Models\CashRegister;
 use App\Models\Cliente;
+use App\Models\CrmInbox\CrmBotDraft;
 use App\Models\Empresa;
 use App\Models\HeldSale;
 use App\Models\Pais;
@@ -40,8 +41,62 @@ class SaleController extends Controller
         return '$';
     }
 
-    public function terminal(CashRegisterService $cashService, EmployeeService $employeeService)
+    public function terminal(Request $request, CashRegisterService $cashService, EmployeeService $employeeService)
     {
+        $crmBotDraft = null;
+        if ($request->filled('crm_bot_draft_id')) {
+            $draft = CrmBotDraft::query()
+                ->where('empresa_id', $request->user()->empresa_id)
+                ->where('type', 'sale')
+                ->where('status', 'draft')
+                ->findOrFail($request->integer('crm_bot_draft_id'));
+            $payload = $draft->payload ?? [];
+            $item = $payload['item'] ?? [];
+            $quantity = max(1, (int) ($payload['quantity'] ?? 1));
+            $catalogItem = null;
+
+            if (($item['type'] ?? null) === 'producto') {
+                $product = Producto::withoutGlobalScopes()
+                    ->where('empresa_id', $draft->empresa_id)
+                    ->where('estado', true)
+                    ->find($item['id'] ?? 0);
+                if ($product && (! $product->usa_inventario || (int) $product->stock >= $quantity)) {
+                    $catalogItem = [
+                        'id' => $product->id,
+                        'tipo' => 'producto',
+                        'nombre' => $product->nombre_variante ?: $product->sku,
+                        'codigo' => $product->sku ?? "PRD-{$product->id}",
+                        'precio' => (float) $product->precio_venta,
+                        'stock' => $product->usa_inventario ? (int) $product->stock : null,
+                    ];
+                }
+            } elseif (($item['type'] ?? null) === 'servicio') {
+                $service = Servicio::withoutGlobalScopes()
+                    ->where('empresa_id', $draft->empresa_id)
+                    ->where('estado', true)
+                    ->find($item['id'] ?? 0);
+                if ($service) {
+                    $catalogItem = [
+                        'id' => $service->id,
+                        'tipo' => 'servicio',
+                        'nombre' => $service->nombre,
+                        'codigo' => $service->codigo ?? "SRV-{$service->id}",
+                        'precio' => (float) $service->precio,
+                        'stock' => null,
+                    ];
+                }
+            }
+
+            abort_if($catalogItem === null, 409, 'El producto o servicio del borrador ya no está disponible en la cantidad solicitada.');
+
+            $crmBotDraft = [
+                'id' => $draft->id,
+                'cliente_nombre' => $payload['customer_name'] ?? null,
+                'item' => $catalogItem,
+                'cantidad' => $quantity,
+            ];
+        }
+
         $activeRegister = CashRegister::getActiveRegister();
 
         $registerSummary = $activeRegister ? $cashService->getRegisterFinancialSummary($activeRegister) : null;
@@ -185,6 +240,7 @@ class SaleController extends Controller
             'currencySymbol' => $this->getCurrencySymbol(),
             'valorDolar' => $valorDolar,
             'heldSales' => $heldSales,
+            'crmBotDraft' => $crmBotDraft,
             'clientes' => $clientes,
             'empleados' => $empleados,
             'currentEmpleado' => $currentEmpleado,
@@ -223,8 +279,36 @@ class SaleController extends Controller
     public function store(SaleRequest $request, SaleService $service)
     {
         $validated = $request->validated();
+        $crmBotDraft = null;
+        if (! empty($validated['crm_bot_draft_id'])) {
+            $crmBotDraft = CrmBotDraft::query()
+                ->where('empresa_id', $request->user()->empresa_id)
+                ->where('type', 'sale')
+                ->where('status', 'draft')
+                ->findOrFail((int) $validated['crm_bot_draft_id']);
+
+            $draftItem = $crmBotDraft->payload['item'] ?? [];
+            $draftQuantity = (int) ($crmBotDraft->payload['quantity'] ?? 0);
+            $isIncluded = collect($validated['items'])->contains(fn (array $saleItem) =>
+                ($saleItem['concepto_tipo'] ?? null) === ($draftItem['type'] ?? null)
+                && (int) ($saleItem['itemable_id'] ?? 0) === (int) ($draftItem['id'] ?? 0)
+                && (int) ($saleItem['cantidad'] ?? 0) >= $draftQuantity
+            );
+            if (! $isIncluded) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'crm_bot_draft_id' => 'El artículo del borrador debe estar incluido en la venta.',
+                ]);
+            }
+        }
 
         $sale = $service->processSale($validated, auth()->id());
+        if ($crmBotDraft) {
+            $crmBotDraft->update([
+                'status' => 'converted',
+                'converted_record_id' => $sale->id,
+                'status_changed_by' => $request->user()?->id,
+            ]);
+        }
 
         return back()->with('notification', [
             'type' => 'success',

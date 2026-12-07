@@ -9,6 +9,7 @@ use App\Events\CrmInbox\CrmMessageStatusUpdated;
 use App\Models\Cliente;
 use App\Models\CrmInbox\CrmApiKey;
 use App\Models\CrmInbox\CrmBotRule;
+use App\Models\CrmInbox\CrmBotDraft;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
@@ -97,6 +98,16 @@ class CrmInboxTest extends TestCase
 
         Artisan::call('migrate', [
             '--path' => 'database/migrations/2026_12_07_000003_add_crm_bot_fallback_recovery.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_07_000004_create_crm_bot_drafts_table.php',
+            '--force' => true,
+        ]);
+
+        Artisan::call('migrate', [
+            '--path' => 'database/migrations/2026_12_07_000005_add_sale_draft_bot_menu_option.php',
             '--force' => true,
         ]);
 
@@ -1585,11 +1596,30 @@ class CrmInboxTest extends TestCase
                 'text' => 'Pantalla rota y no da imagen',
             ],
         ])->assertOk();
+        $this->assertStringContainsString('Responde *SI*', $sentTexts[2]);
+
+        $this->postJson('/api/whatsapp/webhook', [
+            'event' => 'inbound_message',
+            'data' => [
+                'instance' => 'sucursal_demo_1',
+                'from' => '584149990011',
+                'message_id' => 'LEAD_4',
+                'text' => 'SI',
+            ],
+        ])->assertOk();
+        $this->assertStringContainsString('pre-orden como borrador', $sentTexts[3]);
 
         $contact = CrmContact::where('empresa_id', $this->empresa->id)->where('phone', '584149990011')->first();
         $this->assertNotNull($contact);
         $this->assertSame('Samsung S23 Ultra', $contact->custom_fields['cotizacion_dispositivo'] ?? null);
         $this->assertSame('Pantalla rota y no da imagen', $contact->custom_fields['cotizacion_falla'] ?? null);
+        $this->assertSame('borrador', $contact->custom_fields['cotizacion_estado'] ?? null);
+        $this->assertDatabaseHas('crm_bot_drafts', [
+            'empresa_id' => $this->empresa->id,
+            'contact_id' => $contact->id,
+            'type' => 'repair',
+            'status' => 'draft',
+        ]);
 
         $conv = CrmConversation::where('contact_id', $contact->id)->first();
         $this->assertTrue($conv->bot_paused);
@@ -1598,6 +1628,78 @@ class CrmInboxTest extends TestCase
             'conversation_id' => $conv->id,
             'direction' => 'internal_note',
         ]);
+    }
+
+    public function test_bot_creates_confirmed_sale_draft_without_recording_sale_or_inventory_movement(): void
+    {
+        $sentTexts = [];
+        $mockAdapter = $this->createMock(ChannelAdapterInterface::class);
+        $mockAdapter->method('sendText')->willReturnCallback(function ($emp, $suc, $phone, $text) use (&$sentTexts) {
+            $sentTexts[] = $text;
+
+            return [
+                'success' => true,
+                'external_message_id' => 'SALE_DRAFT_' . count($sentTexts),
+                'whatsapp_message_id' => null,
+                'status' => 'sent',
+                'instance_name' => 'sucursal_demo_1',
+                'error' => null,
+            ];
+        });
+        $this->app->instance(ChannelAdapterInterface::class, $mockAdapter);
+
+        CrmBotSetting::create(array_merge(CrmBotSetting::defaultsForEmpresa($this->empresa->id), [
+            'is_enabled' => true,
+            'reply_cooldown_seconds' => 0,
+        ]));
+        Servicio::create([
+            'empresa_id' => $this->empresa->id,
+            'sucursal_id' => $this->sucursal->id,
+            'nombre' => 'Cambio de batería',
+            'codigo' => 'SRV-BAT',
+            'precio' => 45.00,
+            'estado' => true,
+        ]);
+
+        foreach ([
+            ['SALE_DRAFT_1', 'quiero una preventa'],
+            ['SALE_DRAFT_2', 'batería'],
+            ['SALE_DRAFT_3', '1'],
+            ['SALE_DRAFT_4', '2'],
+            ['SALE_DRAFT_5', 'si'],
+        ] as [$messageId, $text]) {
+            $this->postJson('/api/whatsapp/webhook', [
+                'event' => 'inbound_message',
+                'data' => [
+                    'instance' => 'sucursal_demo_1',
+                    'from' => '584149990012',
+                    'push_name' => 'Camila',
+                    'message_id' => $messageId,
+                    'text' => $text,
+                ],
+            ])->assertOk();
+        }
+
+        $this->assertCount(5, $sentTexts);
+        $this->assertStringContainsString('Guardé tu *pre-venta como borrador*', end($sentTexts));
+
+        $contact = CrmContact::where('empresa_id', $this->empresa->id)
+            ->where('phone', '584149990012')
+            ->firstOrFail();
+        $draft = CrmBotDraft::where('contact_id', $contact->id)->firstOrFail();
+
+        $this->assertSame('sale', $draft->type);
+        $this->assertSame('draft', $draft->status);
+        $this->assertSame(2, $draft->payload['quantity']);
+        $this->assertEquals(90.0, (float) $draft->payload['subtotal']);
+        $this->assertSame(0, Sale::where('empresa_id', $this->empresa->id)->count());
+        $this->assertStringContainsString('No se realizó ningún cobro', end($sentTexts));
+
+        $this->actingAs($this->adminUser)
+            ->patchJson("/admin/crm-inbox/api/bot-drafts/{$draft->id}/status", ['status' => 'no_show'])
+            ->assertOk()
+            ->assertJsonPath('draft.status', 'no_show');
+        $this->assertSame(0, Sale::where('empresa_id', $this->empresa->id)->count());
     }
 
     public function test_system_repair_notification_records_in_crm_inbox_thread_without_resending_whatsapp(): void

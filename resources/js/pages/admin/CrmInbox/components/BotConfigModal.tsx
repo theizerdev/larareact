@@ -77,7 +77,8 @@ const ACTION_META: Record<BotActionType, { label: string; hint: string }> = {
     repair_status: { label: 'Consultar reparación FixSale', hint: 'Busca las órdenes del cliente por teléfono o número de orden.' },
     catalog_search: { label: 'Buscar en catálogo', hint: 'Busca servicios y productos con precio y disponibilidad.' },
     branch_info: { label: 'Info y horario de sucursal', hint: 'Responde con dirección, horario y teléfono de la sucursal.' },
-    lead_capture: { label: 'Pre-cotización guiada', hint: 'Pide marca/modelo y falla, y etiqueta la conversación como Cotización.' },
+    lead_capture: { label: 'Pre-orden en borrador guiada', hint: 'Pide marca/modelo y falla; crea un borrador solo después de la confirmación del cliente.' },
+    sale_draft: { label: 'Pre-venta en borrador', hint: 'Permite elegir un producto o servicio y guarda una pre-venta sin cobro ni movimiento de inventario.' },
     handoff_human: { label: 'Escalar a asesor humano', hint: 'Avisa al cliente, etiqueta “Atención Humana” y pausa el bot.' },
 };
 

@@ -1819,6 +1819,11 @@ export default function CrmInboxIndex({
                                 onCreateQuickReply={handleCreateQuickReply}
                                 onDeleteQuickReply={handleDeleteQuickReply}
                                 onOpenConversation={handleOpenConversation}
+                                onRefreshContext={async () => {
+                                    if (selectedConversation?.contact_id) {
+                                        await fetchContactContext(selectedConversation.contact_id);
+                                    }
+                                }}
                             />
                         </aside>
                     )}

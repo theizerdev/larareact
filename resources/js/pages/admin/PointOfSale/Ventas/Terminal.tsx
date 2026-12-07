@@ -127,6 +127,7 @@ interface TicketTab {
     descuentoTipo?: 'monto' | 'porcentaje';
     descuentoValor?: number;
     promocionNombre?: string;
+    crmBotDraftId?: number | null;
 }
 
 interface EmpresaData {
@@ -156,6 +157,12 @@ interface Props {
     currentEmpleado?: CurrentEmpleadoData | null;
     canChangeSeller?: boolean;
     empresa?: EmpresaData | null;
+    crmBotDraft?: {
+        id: number;
+        cliente_nombre: string | null;
+        item: { id: number; tipo: 'producto' | 'servicio'; nombre: string; codigo: string; precio: number; stock: number | null };
+        cantidad: number;
+    } | null;
 }
 
 export default function Terminal({
@@ -170,6 +177,7 @@ export default function Terminal({
     currentEmpleado = null,
     canChangeSeller = true,
     empresa,
+    crmBotDraft = null,
 }: Props) {
     const { __ } = useTranslate();
     const pageProps = usePage().props as any;
@@ -466,14 +474,26 @@ export default function Terminal({
         {
             id: 1,
             name: 'Ticket 1',
-            cart: [],
+            cart: crmBotDraft ? [{
+                id: `crm-bot-draft-${crmBotDraft.id}`,
+                itemable_id: crmBotDraft.item.id,
+                concepto_tipo: crmBotDraft.item.tipo,
+                tipo: crmBotDraft.item.tipo,
+                nombre: crmBotDraft.item.nombre,
+                codigo: crmBotDraft.item.codigo,
+                precio_unitario: crmBotDraft.item.precio,
+                precio_normal: crmBotDraft.item.precio,
+                cantidad: crmBotDraft.cantidad,
+                stock: crmBotDraft.item.stock,
+            }] : [],
             clienteId: null,
-            clienteNombre: 'Cliente General',
+            clienteNombre: crmBotDraft?.cliente_nombre || 'Cliente General',
             empleadoId: initialEmpleadoId,
             empleadoNombre: initialEmpleadoNombre,
             empleadoComision: initialEmpleadoComision,
             esCredito: false,
             descuento: 0,
+            crmBotDraftId: crmBotDraft?.id ?? null,
         },
     ]);
     const [activeTicketId, setActiveTicketId] = useState<number>(1);
@@ -1085,6 +1105,7 @@ export default function Terminal({
             descuentoTipo: undefined,
             descuentoValor: 0,
             promocionNombre: '',
+            crmBotDraftId: null,
         }));
     };
 
@@ -1371,6 +1392,7 @@ export default function Terminal({
             impuesto: 0,
             monto_recibido: montoRecibidoBase,
             payments,
+            crm_bot_draft_id: activeTicket.crmBotDraftId ?? null,
             items: activeTicket.cart.map((ci) => ({
                 itemable_id: ci.itemable_id,
                 concepto_tipo: ci.concepto_tipo,
@@ -1675,6 +1697,7 @@ export default function Terminal({
             ...t,
             cart: heldSale.cart_data || [],
             clienteNombre: heldSale.cliente_nombre || 'Cliente General',
+            crmBotDraftId: null,
         }));
 
         router.post(`/admin/ventas/resume/${heldSale.id}`, {}, {

@@ -192,6 +192,16 @@ export interface FixSaleContextData {
     ordenes_reparacion: FixSaleOrdenReparacionContext[];
     ventas_recientes: FixSaleVentaContext[];
     conversation_history?: CrmConversationHistoryItem[];
+    bot_drafts?: CrmBotDraft[];
+}
+
+export interface CrmBotDraft {
+    id: number;
+    type: 'sale' | 'repair';
+    status: 'draft' | 'no_show' | 'cancelled' | 'converted';
+    payload: Record<string, unknown>;
+    converted_record_id: number | null;
+    created_at: string;
 }
 
 export interface CrmConversationHistoryItem {
@@ -219,6 +229,7 @@ export type BotActionType =
     | 'catalog_search'
     | 'branch_info'
     | 'lead_capture'
+    | 'sale_draft'
     | 'handoff_human';
 
 export type BotMatchType = 'contains' | 'exact' | 'starts_with' | 'regex';

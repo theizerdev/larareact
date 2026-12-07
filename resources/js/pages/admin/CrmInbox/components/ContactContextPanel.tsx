@@ -37,6 +37,7 @@ import type {
     CrmAgent,
     CrmQuickReply,
     CrmTag,
+    CrmBotDraft,
     FixSaleContextData,
     FixSaleOrdenReparacionContext,
 } from '../types';
@@ -69,6 +70,7 @@ interface ContactContextPanelProps {
     onCreateQuickReply: (shortcut: string, title: string, body: string) => Promise<void>;
     onDeleteQuickReply: (id: number) => Promise<void>;
     onOpenConversation: (id: number) => Promise<void>;
+    onRefreshContext: () => Promise<void>;
 }
 
 type ContextTab = 'fixsale' | 'history' | 'profile' | 'tasks' | 'tools';
@@ -114,6 +116,7 @@ export default function ContactContextPanel({
     onCreateQuickReply,
     onDeleteQuickReply,
     onOpenConversation,
+    onRefreshContext,
 }: ContactContextPanelProps) {
     const [activeTab, setActiveTab] = useState<ContextTab>('fixsale');
     const [name, setName] = useState(contact?.name ?? '');
@@ -132,6 +135,8 @@ export default function ContactContextPanel({
     const [taskAssignee, setTaskAssignee] = useState('');
     const [taskError, setTaskError] = useState<string | null>(null);
     const [taskBusy, setTaskBusy] = useState(false);
+    const [draftBusyId, setDraftBusyId] = useState<number | null>(null);
+    const [draftError, setDraftError] = useState<string | null>(null);
 
     const [newTagName, setNewTagName] = useState('');
     const [newTagColor, setNewTagColor] = useState(TAG_SWATCHES[0]);
@@ -433,6 +438,32 @@ export default function ContactContextPanel({
         }
     };
 
+    const handleBotDraftStatus = async (draft: CrmBotDraft, status: 'draft' | 'no_show' | 'cancelled') => {
+        setDraftBusyId(draft.id);
+        setDraftError(null);
+        try {
+            const token = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement | null)?.content ?? '';
+            const response = await fetch(`/admin/crm-inbox/api/bot-drafts/${draft.id}/status`, {
+                method: 'PATCH',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': token,
+                },
+                body: JSON.stringify({ status }),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.message || 'No se pudo actualizar el borrador.');
+            }
+            await onRefreshContext();
+        } catch (error) {
+            setDraftError(error instanceof Error ? error.message : 'No se pudo actualizar el borrador.');
+        } finally {
+            setDraftBusyId(null);
+        }
+    };
+
     const avatarSeed = String(contact.phone || contact.name || contact.id);
 
     const tabs: { key: ContextTab; label: string; icon: React.ElementType; count?: number }[] = [
@@ -656,13 +687,108 @@ export default function ContactContextPanel({
                                     </div>
                                 )}
 
+                                {Boolean(fixSaleContext?.bot_drafts?.length) && (
+                                    <div className="space-y-2.5">
+                                        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                                            Borradores del bot
+                                        </h4>
+                                        {fixSaleContext?.bot_drafts?.map((draft) => {
+                                            const item = draft.payload.item as Record<string, unknown> | undefined;
+                                            const statusLabel = {
+                                                draft: 'Borrador',
+                                                no_show: 'No asistió',
+                                                cancelled: 'Cancelado',
+                                                converted: 'Convertido',
+                                            }[draft.status];
+                                            const canOpen = draft.status === 'draft';
+                                            const draftHref = draft.type === 'sale'
+                                                ? `/admin/ventas/terminal?crm_bot_draft_id=${draft.id}`
+                                                : `/admin/reparaciones/create?crm_contact_id=${contact.id}&crm_conversation_id=${conversationId ?? ''}&crm_bot_draft_id=${draft.id}`;
+
+                                            return (
+                                                <div key={draft.id} className="space-y-2 rounded-xl border bg-background p-3">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-xs font-semibold text-foreground">
+                                                            {draft.type === 'sale' ? 'Pre-venta' : 'Pre-orden'}
+                                                        </span>
+                                                        <Badge variant="outline" className="text-[10px]">
+                                                            {statusLabel}
+                                                        </Badge>
+                                                    </div>
+                                                    {draft.type === 'sale' ? (
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {String(item?.name ?? 'Artículo')} × {String(draft.payload.quantity ?? 1)}
+                                                            {' — '}{String(item?.currency ?? currencySymbol)}
+                                                            {Number(draft.payload.subtotal ?? 0).toFixed(2)}
+                                                            <span className="block text-[10px]">Subtotal estimado; impuestos se calculan en POS.</span>
+                                                        </p>
+                                                    ) : (
+                                                        <div className="space-y-1 text-xs">
+                                                            <p><span className="font-medium">Equipo:</span> {String(draft.payload.device ?? '')}</p>
+                                                            <p className="text-muted-foreground"><span className="font-medium">Solicitud:</span> {String(draft.payload.issue ?? '')}</p>
+                                                        </div>
+                                                    )}
+                                                    {draft.status === 'no_show' && (
+                                                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                                            Se conserva el borrador; no se creó una venta u orden ni se afectó inventario.
+                                                        </p>
+                                                    )}
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {canOpen && (
+                                                            <Button asChild size="sm" className="h-7 text-[11px]">
+                                                                <Link href={draftHref}>
+                                                                    {draft.type === 'sale' ? 'Revisar en POS' : 'Preparar orden'}
+                                                                </Link>
+                                                            </Button>
+                                                        )}
+                                                        {draft.status === 'draft' && (
+                                                            <>
+                                                                <Button
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    className="h-7 text-[11px]"
+                                                                    disabled={draftBusyId === draft.id}
+                                                                    onClick={() => handleBotDraftStatus(draft, 'no_show')}
+                                                                >
+                                                                    Marcar no asistió
+                                                                </Button>
+                                                                <Button
+                                                                    size="sm"
+                                                                    variant="ghost"
+                                                                    className="h-7 text-[11px]"
+                                                                    disabled={draftBusyId === draft.id}
+                                                                    onClick={() => handleBotDraftStatus(draft, 'cancelled')}
+                                                                >
+                                                                    Cancelar
+                                                                </Button>
+                                                            </>
+                                                        )}
+                                                        {draft.status === 'no_show' && (
+                                                            <Button
+                                                                size="sm"
+                                                                variant="outline"
+                                                                className="h-7 text-[11px]"
+                                                                disabled={draftBusyId === draft.id}
+                                                                onClick={() => handleBotDraftStatus(draft, 'draft')}
+                                                            >
+                                                                Reactivar borrador
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                        {draftError && <p className="text-xs text-destructive">{draftError}</p>}
+                                    </div>
+                                )}
+
                                 {/* Pre-cotización capturada por Bot */}
                                 {hasPreQuote && (
                                     <div className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5">
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
                                                 <ClipboardList className="size-4" />
-                                                Pre-cotización capturada
+                                                Solicitud de pre-orden capturada
                                             </span>
                                             <Badge
                                                 variant="outline"
@@ -698,16 +824,23 @@ export default function ContactContextPanel({
                                                 </p>
                                             )}
                                         </div>
-                                        <Button
-                                            asChild
-                                            size="sm"
-                                            className="h-8 w-full gap-1.5 bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700"
-                                        >
-                                            <Link href={createOrderHref}>
-                                                <Wrench className="size-3.5" />
-                                                Crear Orden con estos datos
-                                            </Link>
-                                        </Button>
+                                        {contact.custom_fields?.cotizacion_estado === 'pendiente' && (
+                                            <Button
+                                                asChild
+                                                size="sm"
+                                                className="h-8 w-full gap-1.5 bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700"
+                                            >
+                                                <Link href={createOrderHref}>
+                                                    <Wrench className="size-3.5" />
+                                                    Preparar orden existente
+                                                </Link>
+                                            </Button>
+                                        )}
+                                        {contact.custom_fields?.cotizacion_estado === 'borrador' && (
+                                            <p className="text-[11px] text-muted-foreground">
+                                                Solicitud guardada como borrador. Usa el registro de arriba para revisarla o abrir el flujo operativo cuando el cliente asista.
+                                            </p>
+                                        )}
                                     </div>
                                 )}
 

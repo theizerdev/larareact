@@ -32,6 +32,28 @@ class RuleBasedBotEngine implements BotEngineInterface
         $normalized = $this->normalizeText($rawText);
         $menuOptions = $this->resolveMenuOptions($setting);
 
+        if (
+            in_array($normalized, ['cancelar', 'salir', 'menu'], true)
+            && in_array($conversation->bot_state, [
+                'awaiting_sale_query',
+                'awaiting_sale_selection',
+                'awaiting_sale_quantity',
+                'awaiting_sale_confirmation',
+                'awaiting_repair_draft_confirmation',
+            ], true)
+        ) {
+            return $this->makeDecision(
+                reply: 'Entendido, cancelé esta solicitud. No se guardó ningún borrador.',
+                source: 'state_draft_cancelled',
+                action: 'draft_cancelled',
+                contactCustomFieldsMerge: [
+                    'crm_bot_sale_candidates' => null,
+                    'crm_bot_sale_item' => null,
+                    'crm_bot_sale_quantity' => null,
+                ],
+            );
+        }
+
         // 0. Aprobación o rechazo de presupuesto en orden confirmacion_presupuesto (máxima prioridad, 24/7)
         $budgetDecision = $this->detectBudgetDecision($normalized, $rawText);
         if ($budgetDecision !== null) {
@@ -80,6 +102,22 @@ class RuleBasedBotEngine implements BotEngineInterface
             return $this->buildCatalogDecision($conversation, $setting, $rawText, 'state_catalog_search');
         }
 
+        if ($conversation->bot_state === 'awaiting_sale_query') {
+            return $this->buildSaleDraftQueryDecision($conversation, $rawText);
+        }
+
+        if ($conversation->bot_state === 'awaiting_sale_selection') {
+            return $this->buildSaleDraftSelectionDecision($conversation, $rawText);
+        }
+
+        if ($conversation->bot_state === 'awaiting_sale_quantity') {
+            return $this->buildSaleDraftQuantityDecision($conversation, $rawText);
+        }
+
+        if ($conversation->bot_state === 'awaiting_sale_confirmation') {
+            return $this->buildSaleDraftConfirmationDecision($conversation, $rawText);
+        }
+
         if ($conversation->bot_state === 'awaiting_lead_device') {
             if (in_array($normalized, ['cancelar', 'salir', 'menu'], true)) {
                 return $this->buildWelcomeDecision($conversation, $setting, $menuOptions);
@@ -100,6 +138,10 @@ class RuleBasedBotEngine implements BotEngineInterface
             }
 
             return $this->finishLeadCaptureDecision($conversation, $setting, $rawText);
+        }
+
+        if ($conversation->bot_state === 'awaiting_repair_draft_confirmation') {
+            return $this->buildRepairDraftConfirmationDecision($conversation, $rawText);
         }
 
         // 3. Código de orden detectado directamente en cualquier mensaje
@@ -149,6 +191,10 @@ class RuleBasedBotEngine implements BotEngineInterface
                     return $decision;
                 }
             }
+        }
+
+        if ($this->isSaleDraftIntent($normalized)) {
+            return $this->startSaleDraftDecision();
         }
 
         // 6. Detección natural de intención de cotización si no coincidió ninguna regla personalizada
@@ -237,6 +283,7 @@ class RuleBasedBotEngine implements BotEngineInterface
             'catalog_search' => $this->buildCatalogDecision($conversation, $setting, $rawQuery && $source === 'rule' ? $rawQuery : null, $source, $ruleId, $assignTagId, $assignUserId),
             'branch_info' => $this->buildBranchInfoDecision($conversation, $setting, $source, $ruleId, $assignTagId, $assignUserId),
             'lead_capture' => $this->startLeadCaptureDecision($source, $ruleId, $assignTagId, $assignUserId),
+            'sale_draft' => $this->startSaleDraftDecision($source, $ruleId, $assignTagId, $assignUserId),
             'handoff_human' => $this->buildHandoffDecision($conversation, $setting, $customText, $source, $ruleId, $assignTagId, $assignUserId),
             default => $customText !== ''
                 ? $this->makeDecision(
@@ -762,6 +809,11 @@ class RuleBasedBotEngine implements BotEngineInterface
             nextState: 'awaiting_lead_device',
             assignTagId: $assignTagId,
             assignUserId: $assignUserId,
+            contactCustomFieldsMerge: [
+                'cotizacion_dispositivo' => null,
+                'cotizacion_falla' => null,
+                'cotizacion_estado' => null,
+            ],
         );
     }
 
@@ -773,27 +825,329 @@ class RuleBasedBotEngine implements BotEngineInterface
         $customFields = $conversation->contact?->custom_fields ?? [];
         $dispositivo = trim((string) ($customFields['cotizacion_dispositivo'] ?? 'Equipo'));
 
-        $reply = $this->interpolate(
-            "¡Gracias {{nombre}}! 🙌 Recibimos tu solicitud de cotización:\n• Equipo: *{$dispositivo}*\n• Falla: *{$issueText}*\n\nUn técnico de *{{empresa}}* revisará tu caso y te responderá en breve.",
-            $conversation,
-            $setting
-        );
-
         return $this->makeDecision(
-            reply: $reply,
+            reply: "Gracias 🙌. Crearé una *pre-orden en borrador* con estos datos:\n• Equipo: *{$dispositivo}*\n• Falla o servicio: *{$issueText}*\n\nNo se generará una orden activa ni un cobro. Responde *SI* para guardarla o *NO* para cancelar.",
             source: 'state_lead_issue',
             action: 'lead_capture',
-            nextState: null,
-            pauseBot: true,
-            assignTagName: 'Cotización',
-            internalNote: "📋 Pre-cotización capturada por Bot:\n• Equipo: {$dispositivo}\n• Falla: {$issueText}\nUsa el botón 'Crear Orden con estos datos' en la barra derecha.",
+            nextState: 'awaiting_repair_draft_confirmation',
             contactCustomFieldsMerge: [
                 'cotizacion_dispositivo' => $dispositivo,
                 'cotizacion_falla' => $issueText,
-                'cotizacion_capturada_at' => now()->toIso8601String(),
-                'cotizacion_estado' => 'pendiente',
             ],
         );
+    }
+
+    private function startSaleDraftDecision(
+        string $source = 'intent_sale_draft',
+        ?int $ruleId = null,
+        ?int $assignTagId = null,
+        ?int $assignUserId = null,
+    ): array {
+        return $this->makeDecision(
+            reply: "🛍️ *Pre-venta en borrador*\n¿Qué producto o servicio te interesa? Te mostraré opciones y precios. No se reservará inventario ni se registrará una venta.",
+            source: $source,
+            ruleId: $ruleId,
+            action: 'sale_draft',
+            nextState: 'awaiting_sale_query',
+            assignTagId: $assignTagId,
+            assignUserId: $assignUserId,
+        );
+    }
+
+    private function buildSaleDraftQueryDecision(CrmConversation $conversation, string $query): array
+    {
+        $candidates = $this->findSaleDraftCandidates($conversation, $query);
+        if ($candidates === []) {
+            return $this->makeDecision(
+                reply: "No encontré productos o servicios disponibles con ese nombre. Prueba con otro término o escribe *cancelar*.",
+                source: 'state_sale_query',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_query',
+            );
+        }
+
+        $lines = [];
+        foreach ($candidates as $index => $candidate) {
+            $availability = $candidate['stock'] === null ? '' : " (disponibles: {$candidate['stock']})";
+            $lines[] = ($index + 1) . ". *{$candidate['name']}* — {$candidate['currency']}{$candidate['price']}{$availability}";
+        }
+
+        return $this->makeDecision(
+            reply: "Estas son las opciones:\n" . implode("\n", $lines) . "\n\nResponde con el número del artículo que deseas.",
+            source: 'state_sale_query',
+            action: 'sale_draft',
+            nextState: 'awaiting_sale_selection',
+            contactCustomFieldsMerge: ['crm_bot_sale_candidates' => $candidates],
+        );
+    }
+
+    private function buildSaleDraftSelectionDecision(CrmConversation $conversation, string $selection): array
+    {
+        $candidates = $conversation->contact?->custom_fields['crm_bot_sale_candidates'] ?? [];
+        $index = filter_var(trim($selection), FILTER_VALIDATE_INT);
+        if (! is_array($candidates) || $index === false || $index < 1 || ! isset($candidates[$index - 1])) {
+            return $this->makeDecision(
+                reply: 'Responde con el número de una de las opciones mostradas, o escribe *cancelar*.',
+                source: 'state_sale_selection',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_selection',
+            );
+        }
+
+        $item = $candidates[$index - 1];
+
+        return $this->makeDecision(
+            reply: "Seleccionaste *{$item['name']}*. ¿Qué cantidad necesitas? Responde con un número entero.",
+            source: 'state_sale_selection',
+            action: 'sale_draft',
+            nextState: 'awaiting_sale_quantity',
+            contactCustomFieldsMerge: ['crm_bot_sale_item' => $item],
+        );
+    }
+
+    private function buildSaleDraftQuantityDecision(CrmConversation $conversation, string $quantityText): array
+    {
+        $quantity = filter_var(trim($quantityText), FILTER_VALIDATE_INT);
+        $item = $conversation->contact?->custom_fields['crm_bot_sale_item'] ?? null;
+        if (! is_array($item) || $quantity === false || $quantity < 1 || $quantity > 100) {
+            return $this->makeDecision(
+                reply: 'Indica una cantidad entera entre 1 y 100, o escribe *cancelar*.',
+                source: 'state_sale_quantity',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_quantity',
+            );
+        }
+
+        $subtotal = round((float) $item['price'] * $quantity, 2);
+
+        return $this->makeDecision(
+            reply: "Resumen de la pre-venta:\n• {$item['name']} × {$quantity}\n• Subtotal estimado (impuestos se calculan en POS): {$item['currency']}{$subtotal}\n\n¿Confirmas guardar este borrador? Responde *SI* o *NO*.",
+            source: 'state_sale_quantity',
+            action: 'sale_draft',
+            nextState: 'awaiting_sale_confirmation',
+            contactCustomFieldsMerge: ['crm_bot_sale_quantity' => $quantity],
+        );
+    }
+
+    private function buildSaleDraftConfirmationDecision(CrmConversation $conversation, string $answer): array
+    {
+        $normalized = $this->normalizeText($answer);
+        if (in_array($normalized, ['no', 'cancelar', '2'], true)) {
+            return $this->makeDecision(
+                reply: 'De acuerdo, no guardé la pre-venta. Si cambias de opinión, escribe *preventa*.',
+                source: 'state_sale_confirmation',
+                action: 'sale_draft',
+                contactCustomFieldsMerge: [
+                    'crm_bot_sale_candidates' => null,
+                    'crm_bot_sale_item' => null,
+                    'crm_bot_sale_quantity' => null,
+                ],
+            );
+        }
+
+        if (! in_array($normalized, ['si', '1', 'confirmar', 'confirmo'], true)) {
+            return $this->makeDecision(
+                reply: 'Responde *SI* para guardar el borrador o *NO* para cancelar.',
+                source: 'state_sale_confirmation',
+                action: 'sale_draft',
+                nextState: 'awaiting_sale_confirmation',
+            );
+        }
+
+        $item = $conversation->contact?->custom_fields['crm_bot_sale_item'] ?? null;
+        $quantity = (int) ($conversation->contact?->custom_fields['crm_bot_sale_quantity'] ?? 0);
+        $freshItem = is_array($item) ? $this->findCurrentCatalogItem($conversation, $item) : null;
+        if ($freshItem === null || $quantity < 1 || ($freshItem['stock'] !== null && $freshItem['stock'] < $quantity)) {
+            return $this->makeDecision(
+                reply: 'Ese artículo ya no está disponible en la cantidad solicitada. No guardé el borrador; consulta nuevamente el catálogo.',
+                source: 'state_sale_confirmation',
+                action: 'sale_draft',
+            );
+        }
+
+        $payload = [
+            'item' => $freshItem,
+            'quantity' => $quantity,
+            'subtotal' => round((float) $freshItem['price'] * $quantity, 2),
+            'customer_name' => $conversation->contact?->name,
+            'customer_phone' => $conversation->contact?->phone,
+        ];
+
+        return $this->makeDecision(
+            reply: '✅ Guardé tu *pre-venta como borrador*. No se realizó ningún cobro ni se descontó inventario. Un asesor la revisará contigo.',
+            source: 'state_sale_confirmation',
+            action: 'sale_draft',
+            assignTagName: 'Pre-venta',
+            internalNote: "🛍️ Pre-venta en borrador:\n• {$freshItem['name']} × {$quantity}\n• Total estimado: {$freshItem['currency']}{$payload['subtotal']}",
+            crmDraft: ['type' => 'sale', 'payload' => $payload],
+            contactCustomFieldsMerge: [
+                'crm_bot_sale_candidates' => null,
+                'crm_bot_sale_item' => null,
+                'crm_bot_sale_quantity' => null,
+            ],
+        );
+    }
+
+    private function buildRepairDraftConfirmationDecision(CrmConversation $conversation, string $answer): array
+    {
+        $normalized = $this->normalizeText($answer);
+        if (in_array($normalized, ['no', 'cancelar', '2'], true)) {
+            return $this->makeDecision(
+                reply: 'No guardé la pre-orden. Si deseas intentarlo luego, escribe *cotizar reparación*.',
+                source: 'state_repair_confirmation',
+                action: 'lead_capture',
+                contactCustomFieldsMerge: ['cotizacion_estado' => 'cancelada'],
+            );
+        }
+
+        if (! in_array($normalized, ['si', '1', 'confirmar', 'confirmo'], true)) {
+            return $this->makeDecision(
+                reply: 'Responde *SI* para guardar la pre-orden en borrador o *NO* para cancelarla.',
+                source: 'state_repair_confirmation',
+                action: 'lead_capture',
+                nextState: 'awaiting_repair_draft_confirmation',
+            );
+        }
+
+        $fields = $conversation->contact?->custom_fields ?? [];
+        $device = trim((string) ($fields['cotizacion_dispositivo'] ?? ''));
+        $issue = trim((string) ($fields['cotizacion_falla'] ?? ''));
+        if ($device === '' || $issue === '') {
+            return $this->makeDecision(
+                reply: 'Me faltan datos para guardar la pre-orden. Escribe *cotizar reparación* para comenzar nuevamente.',
+                source: 'state_repair_confirmation',
+                action: 'lead_capture',
+            );
+        }
+
+        return $this->makeDecision(
+            reply: '✅ Guardé tu *pre-orden como borrador*. No se creó una orden activa ni se realizó un cobro. Un asesor confirmará la visita y revisará el equipo.',
+            source: 'state_repair_confirmation',
+            action: 'lead_capture',
+            pauseBot: true,
+            assignTagName: 'Cotización',
+            internalNote: "📋 Pre-orden en borrador:\n• Equipo: {$device}\n• Falla o servicio: {$issue}",
+            crmDraft: [
+                'type' => 'repair',
+                'payload' => [
+                    'device' => $device,
+                    'issue' => $issue,
+                    'customer_name' => $conversation->contact?->name,
+                    'customer_phone' => $conversation->contact?->phone,
+                ],
+            ],
+            contactCustomFieldsMerge: [
+                'cotizacion_capturada_at' => now()->toIso8601String(),
+                'cotizacion_estado' => 'borrador',
+            ],
+        );
+    }
+
+    /**
+     * @return array<int, array{type: string, id: int, name: string, price: float, currency: string, stock: ?int}>
+     */
+    private function findSaleDraftCandidates(CrmConversation $conversation, string $query): array
+    {
+        $items = [];
+        $empresaId = $conversation->empresa_id;
+        $currency = $this->resolveCurrencySymbol($empresaId);
+
+        if (Schema::hasTable('servicios')) {
+            $items = Servicio::withoutGlobalScopes()
+                ->where('empresa_id', $empresaId)
+                ->where('estado', true)
+                ->where(function ($builder) use ($query) {
+                    $builder->where('nombre', 'like', "%{$query}%")
+                        ->orWhere('descripcion', 'like', "%{$query}%");
+                })
+                ->limit(6)
+                ->get()
+                ->map(fn (Servicio $service) => [
+                    'type' => 'servicio',
+                    'id' => (int) $service->id,
+                    'name' => (string) $service->nombre,
+                    'price' => (float) $service->precio,
+                    'currency' => $currency,
+                    'stock' => null,
+                ])->all();
+        }
+
+        if (
+            Schema::hasTable('productos')
+            && Schema::hasColumn('productos', 'nombre_variante')
+            && Schema::hasColumn('productos', 'sku')
+            && Schema::hasColumn('productos', 'precio_venta')
+            && count($items) < 6
+        ) {
+            $items = array_merge($items, Producto::withoutGlobalScopes()
+                ->where('empresa_id', $empresaId)
+                ->where('estado', true)
+                ->where(function ($builder) use ($query) {
+                    $builder->where('nombre_variante', 'like', "%{$query}%")
+                        ->orWhere('sku', 'like', "%{$query}%");
+                })
+                ->where(fn ($builder) => $builder->where('usa_inventario', false)->orWhere('stock', '>', 0))
+                ->limit(6 - count($items))
+                ->get()
+                ->map(fn (Producto $product) => [
+                    'type' => 'producto',
+                    'id' => (int) $product->id,
+                    'name' => (string) ($product->nombre_variante ?: $product->sku),
+                    'price' => (float) $product->precio_venta,
+                    'currency' => $currency,
+                    'stock' => $product->usa_inventario ? (int) $product->stock : null,
+                ])->all());
+        }
+
+        return $items;
+    }
+
+    private function findCurrentCatalogItem(CrmConversation $conversation, array $item): ?array
+    {
+        $currency = $this->resolveCurrencySymbol($conversation->empresa_id);
+        if (
+            ($item['type'] ?? null) === 'producto'
+            && Schema::hasTable('productos')
+            && Schema::hasColumn('productos', 'precio_venta')
+        ) {
+            $product = Producto::withoutGlobalScopes()
+                ->where('empresa_id', $conversation->empresa_id)
+                ->where('estado', true)
+                ->find($item['id'] ?? 0);
+            if (! $product) {
+                return null;
+            }
+
+            return [
+                'type' => 'producto',
+                'id' => (int) $product->id,
+                'name' => (string) ($product->nombre_variante ?: $product->sku),
+                'price' => (float) $product->precio_venta,
+                'currency' => $currency,
+                'stock' => $product->usa_inventario ? (int) $product->stock : null,
+            ];
+        }
+
+        if (($item['type'] ?? null) === 'servicio' && Schema::hasTable('servicios')) {
+            $service = Servicio::withoutGlobalScopes()
+                ->where('empresa_id', $conversation->empresa_id)
+                ->where('estado', true)
+                ->find($item['id'] ?? 0);
+            if (! $service) {
+                return null;
+            }
+
+            return [
+                'type' => 'servicio',
+                'id' => (int) $service->id,
+                'name' => (string) $service->nombre,
+                'price' => (float) $service->precio,
+                'currency' => $currency,
+                'stock' => null,
+            ];
+        }
+
+        return null;
     }
 
     private function isLeadCaptureIntent(string $normalized): bool
@@ -810,6 +1164,14 @@ class RuleBasedBotEngine implements BotEngineInterface
         }
 
         return false;
+    }
+
+    private function isSaleDraftIntent(string $normalized): bool
+    {
+        return Str::contains($normalized, [
+            'preventa', 'pre-venta', 'pre venta', 'quiero comprar', 'quiero reservar',
+            'reservar producto', 'apartar producto', 'comprar producto',
+        ]);
     }
 
     private function ruleMatches(string $normalized, string $rawText, CrmBotRule $rule): bool
@@ -985,6 +1347,7 @@ class RuleBasedBotEngine implements BotEngineInterface
         array $contactCustomFieldsMerge = [],
         ?array $budgetAction = null,
         ?array $csatAction = null,
+        ?array $crmDraft = null,
     ): array {
         return [
             'reply' => $reply,
@@ -1001,6 +1364,7 @@ class RuleBasedBotEngine implements BotEngineInterface
             'contact_custom_fields_merge' => $contactCustomFieldsMerge,
             'budget_action' => $budgetAction,
             'csat_action' => $csatAction,
+            'crm_draft' => $crmDraft,
         ];
     }
 }

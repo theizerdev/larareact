@@ -3,6 +3,7 @@
 namespace App\Services\CrmInbox\Bot;
 
 use App\Models\CrmInbox\CrmBotRule;
+use App\Models\CrmInbox\CrmBotDraft;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
@@ -105,6 +106,19 @@ class CrmBotService
 
         if (! empty($decision['csat_action'])) {
             $this->applyCsatAction($conversation, $decision['csat_action']);
+        }
+
+        if (! empty($decision['crm_draft']) && $conversation->contact) {
+            $draft = $decision['crm_draft'];
+            CrmBotDraft::create([
+                'empresa_id' => $conversation->empresa_id,
+                'sucursal_id' => $conversation->sucursal_id,
+                'contact_id' => $conversation->contact->id,
+                'conversation_id' => $conversation->id,
+                'type' => $draft['type'],
+                'status' => 'draft',
+                'payload' => $draft['payload'],
+            ]);
         }
 
         $convUpdates = [
