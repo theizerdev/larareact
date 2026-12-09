@@ -2,6 +2,9 @@
 
 namespace App\Models\CrmInbox;
 
+use App\Models\User;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
 class CrmBotDraft extends CrmInboxModel
 {
     protected $table = 'crm_bot_drafts';
@@ -23,5 +26,20 @@ class CrmBotDraft extends CrmInboxModel
         return [
             'payload' => 'array',
         ];
+    }
+
+    public function contact(): BelongsTo
+    {
+        return $this->belongsTo(CrmContact::class, 'contact_id');
+    }
+
+    public function conversation(): BelongsTo
+    {
+        return $this->belongsTo(CrmConversation::class, 'conversation_id');
+    }
+
+    public function statusChangedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'status_changed_by');
     }
 }

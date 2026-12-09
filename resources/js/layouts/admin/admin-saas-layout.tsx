@@ -7,6 +7,7 @@ import {
     ChevronRight,
     ChevronDown,
     Clock,
+    ClipboardList,
     Home,
     LayoutDashboard,
     LogOut,
@@ -545,6 +546,21 @@ export default function AdminSaasLayout({
                                         />
                                     );
                                 })()}
+                                {(isAdmin ||
+                                    hasPermission('reparaciones.view') ||
+                                    hasPermission('reparaciones.create') ||
+                                    isVendedor ||
+                                    isTecnico) && (
+                                    <NavItem
+                                        item={{
+                                            title: 'Pre-órdenes',
+                                            href: '/admin/pre-ordenes',
+                                            icon: ClipboardList,
+                                        }}
+                                        collapsed={collapsed}
+                                        badgeCount={Number((page.props as any)?.pending_pre_ordenes_count || 0)}
+                                    />
+                                )}
                                 {/* Punto de Venta Group */}
                                 {(() => {
                                     const posItems = [

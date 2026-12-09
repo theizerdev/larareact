@@ -109,6 +109,22 @@ class HandleInertiaRequests extends Middleware
                     ->whereColumn('stock', '<=', 'stock_minimo')
                     ->count()
                 : 0,
+            'pending_pre_ordenes_count' => fn () => (function () use ($request) {
+                $user = $request->user();
+                if (! $user || ! $user->empresa_id) {
+                    return 0;
+                }
+
+                try {
+                    return \App\Models\CrmInbox\CrmBotDraft::query()
+                        ->where('empresa_id', $user->empresa_id)
+                        ->where('type', 'repair')
+                        ->whereIn('status', ['draft', 'attended'])
+                        ->count();
+                } catch (\Throwable) {
+                    return 0;
+                }
+            })(),
             'portal_budget_responses' => fn () => (function () use ($request) {
                 $user = $request->user();
                 if (! $user) {

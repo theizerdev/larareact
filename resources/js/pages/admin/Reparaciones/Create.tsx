@@ -111,6 +111,10 @@ interface PrefillData {
     cliente_nombre?: string;
     cliente_telefono?: string;
     dispositivo?: string;
+    marca_id?: number | string | null;
+    marca_nombre?: string;
+    modelo_id?: number | string | null;
+    modelo_nombre?: string;
     descripcion_falla?: string;
     evidencias_fotos?: {
         frente?: string;
@@ -341,16 +345,26 @@ export default function CreateReparacion({
     const { __ } = useTranslate();
 
     const prefillDevice = (prefill?.dispositivo || '').trim();
-    const matchedPrefillMarca = prefillDevice
-        ? (initialMarcas || []).find((m) =>
-              prefillDevice.toLowerCase().includes(m.nombre.toLowerCase()),
+    const matchedPrefillMarca = prefill?.marca_id
+        ? (initialMarcas || []).find((m) => String(m.id) === String(prefill.marca_id))
+        : prefillDevice
+          ? (initialMarcas || []).find((m) =>
+                prefillDevice.toLowerCase().includes(m.nombre.toLowerCase()),
+            )
+          : undefined;
+    const matchedPrefillModelo = prefill?.modelo_id
+        ? (matchedPrefillMarca?.modelos || []).find(
+              (mod) => String(mod.id) === String(prefill.modelo_id),
           )
         : undefined;
-    const prefillModeloFallback = matchedPrefillMarca
-        ? prefillDevice
-              .replace(new RegExp(matchedPrefillMarca.nombre, 'i'), '')
-              .trim() || prefillDevice
-        : prefillDevice;
+    const prefillModeloFallback =
+        matchedPrefillModelo?.nombre_comercial ||
+        prefill?.modelo_nombre ||
+        (matchedPrefillMarca
+            ? prefillDevice
+                  .replace(new RegExp(matchedPrefillMarca.nombre, 'i'), '')
+                  .trim() || prefillDevice
+            : prefillDevice);
     const matchedPrefillCliente = prefill?.cliente_id
         ? (initialClientes || []).find((c) => String(c.id) === String(prefill.cliente_id))
         : undefined;
@@ -672,9 +686,9 @@ export default function CreateReparacion({
         cliente_nombre: matchedPrefillCliente?.nombre || prefill?.cliente_nombre || '',
         cliente_telefono: matchedPrefillCliente?.telefono || prefill?.cliente_telefono || '',
         tipo_dispositivo: prefillDevice ? 'Smartphone' : '',
-        marca_id: matchedPrefillMarca ? String(matchedPrefillMarca.id) : '',
-        marca_nombre: matchedPrefillMarca?.nombre || '',
-        modelo_id: '',
+        marca_id: matchedPrefillMarca ? String(matchedPrefillMarca.id) : (prefill?.marca_id ? String(prefill.marca_id) : ''),
+        marca_nombre: matchedPrefillMarca?.nombre || prefill?.marca_nombre || '',
+        modelo_id: matchedPrefillModelo ? String(matchedPrefillModelo.id) : (prefill?.modelo_id ? String(prefill.modelo_id) : ''),
         modelo_nombre: prefillModeloFallback,
         color: '',
         imei_serie: '',
