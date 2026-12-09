@@ -40,10 +40,12 @@ class HandleInertiaRequests extends Middleware
        
 
         $user = $request->user();
-        $empresa = $user?->empresa;
-        if (!$empresa && $user?->empresa_id) {
-            $empresa = \App\Models\Empresa::find($user->empresa_id);
-        }
+        $empresa = $user?->empresa_id
+            ? \App\Models\Empresa::withoutGlobalScopes()->find($user->empresa_id)
+            : $user?->empresa;
+        $activeSucursal = $user?->sucursal_id
+            ? \App\Models\Sucursal::withoutGlobalScopes()->find($user->sucursal_id)
+            : null;
         $pais = $empresa?->pais ?? ($empresa?->pais_id ? \App\Models\Pais::find($empresa->pais_id) : null);
         $currencySymbol = $pais?->simbolo_moneda ?? '$';
         $currencyCode = $pais?->moneda_principal ?? 'MXN';
@@ -227,8 +229,17 @@ class HandleInertiaRequests extends Middleware
                 'database' => \Illuminate\Support\Facades\DB::connection()->getDatabaseName(),
                 'connection_name' => \Illuminate\Support\Facades\DB::getDefaultConnection(),
                 'tenant_id' => \App\Services\Tenancy\TenantManager::currentTenantId() ?? $empresa?->id,
-                'empresa_nombre' => $empresa?->razon_social ?? $empresa?->nombre_comercial ?? 'Base Central',
+                'empresa_nombre' => $empresa?->nombre_comercial ?: ($empresa?->razon_social ?? 'Base Central'),
                 'is_tenant' => \App\Services\Tenancy\TenantManager::currentTenantId() !== null || ($empresa && $empresa->id > 1),
+            ],
+
+            'tenant_context' => [
+                'is_super_admin' => $isSuperAdmin,
+                'is_switched' => \App\Http\Middleware\TenantSwitchMiddleware::isSwitched(),
+                'empresa_id' => $empresa?->id,
+                'empresa_nombre' => $empresa?->nombre_comercial ?: ($empresa?->razon_social ?? 'Base Central'),
+                'sucursal_id' => $activeSucursal?->id,
+                'sucursal_nombre' => $activeSucursal?->nombre,
             ],
           
         ];

@@ -56,6 +56,8 @@ class CrmInboxService
             return null;
         }
 
+        $this->applyEmpresaTimezone($empresaId, $sucursal);
+
         $sucursalId = $sucursal?->id ?? (isset($data['sucursal_id']) ? (int) $data['sucursal_id'] : null);
         $countryCode = $sucursal?->paisTelefono?->codigo_telefonico
             ?? $sucursal?->empresa?->pais?->codigo_telefonico
@@ -1443,6 +1445,31 @@ class CrmInboxService
             Log::warning('CRMInbox Round-Robin error: ' . $e->getMessage());
 
             return null;
+        }
+    }
+
+    /**
+     * Sincroniza la zona horaria de PHP y la conexión de BD con la de la empresa
+     * cuando un mensaje entrante llega por webhook sin usuario autenticado.
+     */
+    private function applyEmpresaTimezone(int $empresaId, ?Sucursal $sucursal = null): void
+    {
+        try {
+            $empresa = $sucursal?->empresa ?? Empresa::withoutGlobalScopes()->with('pais')->find($empresaId);
+            $timezone = $empresa?->getTimezone();
+
+            if (! empty($timezone)) {
+                date_default_timezone_set($timezone);
+                config(['app.timezone' => $timezone]);
+
+                $offset = (new \DateTime('now', new \DateTimeZone($timezone)))->format('P');
+                DB::statement("SET time_zone = '{$offset}'");
+                if (config('database.default') !== 'sqlite' && config('database.connections.landlord')) {
+                    DB::connection('landlord')->statement("SET time_zone = '{$offset}'");
+                }
+            }
+        } catch (\Throwable) {
+            // Silencioso en caso de zonas inválidas o SQLite en pruebas
         }
     }
 }

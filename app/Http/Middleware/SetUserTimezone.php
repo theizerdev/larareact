@@ -31,6 +31,9 @@ class SetUserTimezone
                 // Establecer el huso horario en la sesión de la base de datos con formato numérico (+/-HH:MM)
                 $offset = (new \DateTime('now', new \DateTimeZone($timezone)))->format('P');
                 DB::statement("SET time_zone = '{$offset}'");
+                if (config('database.default') !== 'sqlite' && config('database.connections.landlord')) {
+                    DB::connection('landlord')->statement("SET time_zone = '{$offset}'");
+                }
             } catch (\Throwable $e) {
                 // Silencioso en caso de zonas inválidas o problemas de conexión
             }

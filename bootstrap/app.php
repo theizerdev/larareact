@@ -32,14 +32,20 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prependToPriorityList(
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
+            \App\Http\Middleware\TenantSwitchMiddleware::class,
+        );
+
+        $middleware->prependToPriorityList(
+            \App\Http\Middleware\TenantSwitchMiddleware::class,
             \App\Http\Middleware\SetPermissionsTeam::class,
         );
 
         $middleware->web(append: [
             SetLocale::class,
-            SetUserTimezone::class,
             HandleAppearance::class,
             \App\Http\Middleware\SetPermissionsTeam::class,
+            \App\Http\Middleware\TenantSwitchMiddleware::class,
+            SetUserTimezone::class,
             HandleInertiaRequests::class,
             \App\Http\Middleware\CheckSubscriptionStatus::class,
             \App\Http\Middleware\EnsureWhatsAppIsVerified::class,
