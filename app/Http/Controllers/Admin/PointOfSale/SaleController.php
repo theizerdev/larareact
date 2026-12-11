@@ -93,7 +93,7 @@ class SaleController extends Controller
             $draft = CrmBotDraft::query()
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->where('type', 'sale')
-                ->where('status', 'attended')
+                ->whereIn('status', ['draft', 'attended'])
                 ->findOrFail($request->integer('crm_bot_draft_id'));
             $payload = $draft->payload ?? [];
             $draftLines = $payload['items'] ?? [];
@@ -314,7 +314,7 @@ class SaleController extends Controller
             $crmBotDraft = CrmBotDraft::query()
                 ->where('empresa_id', $request->user()->empresa_id)
                 ->where('type', 'sale')
-                ->where('status', 'attended')
+                ->whereIn('status', ['draft', 'attended'])
                 ->findOrFail((int) $validated['crm_bot_draft_id']);
 
             foreach (($crmBotDraft->payload['items'] ?? []) as $draftLine) {

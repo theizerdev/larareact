@@ -31,7 +31,7 @@ import {
     MessageSquare,
     Database,
 } from 'lucide-react';
-import { Building2, GitBranch, Briefcase, Calendar, Smartphone, Wallet, Boxes, Calculator, Wrench, Package } from 'lucide-react';
+import { Building2, GitBranch, Briefcase, Calendar, Smartphone, Wallet, Boxes, Calculator, Wrench, Package, ShoppingBag } from 'lucide-react';
 import * as React from 'react';
 import LanguageToggle from '@/components/language-toggle';
 import TemplateCustomizer from '@/components/template-customizer';
@@ -560,6 +560,20 @@ export default function AdminSaasLayout({
                                         }}
                                         collapsed={collapsed}
                                         badgeCount={Number((page.props as any)?.pending_pre_ordenes_count || 0)}
+                                    />
+                                )}
+                                {(isAdmin ||
+                                    hasPermission('ventas.view') ||
+                                    hasPermission('ventas.terminal') ||
+                                    isVendedor) && (
+                                    <NavItem
+                                        item={{
+                                            title: 'Pre-ventas',
+                                            href: '/admin/pre-ventas',
+                                            icon: ShoppingBag,
+                                        }}
+                                        collapsed={collapsed}
+                                        badgeCount={Number((page.props as any)?.pending_pre_ventas_count || 0)}
                                     />
                                 )}
                                 {/* Punto de Venta Group */}
