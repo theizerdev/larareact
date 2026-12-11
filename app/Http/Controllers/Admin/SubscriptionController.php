@@ -1051,10 +1051,12 @@ HTML;
             abort(403, 'No tiene permisos para acceder al gestor global de suscripciones.');
         }
 
+        $billingService = app(\App\Services\WhatsAppBillingService::class);
+
         $empresas = Empresa::withCount('sucursales')
             ->orderBy('id', 'asc')
             ->get()
-            ->map(function ($emp) {
+            ->map(function ($emp) use ($billingService) {
                 $sub = $emp->getLatestSubscriptionRecord();
                 return [
                     'id' => $emp->id,
@@ -1072,6 +1074,7 @@ HTML;
                     'total_sucursales' => $emp->sucursales_count ?? 1,
                     'last_reminder_sent_at' => $sub?->last_reminder_sent_at?->format('Y-m-d H:i:s'),
                     'reminder_sent_count' => $sub?->reminder_sent_count ?? 0,
+                    'whatsapp_messages' => $billingService->getEmpresaMessageStats($emp),
                 ];
             });
 
@@ -1266,6 +1269,43 @@ HTML;
         return back()->with('notification', [
             'type' => 'success',
             'message' => "Suscripción de {$empresa->razon_social} actualizada correctamente.",
+        ]);
+    }
+
+    /**
+     * Aumentar manualmente los mensajes de WhatsApp de una empresa cliente.
+     */
+    public function addWhatsAppMessages(Request $request, Empresa $empresa)
+    {
+        $user = auth()->user();
+        if ($user->empresa_id !== 1 && ! $user->hasRole('Super Administrador')) {
+            abort(403, 'No autorizado.');
+        }
+
+        $validated = $request->validate([
+            'mensajes' => 'required|integer|min:1|max:1000000',
+            'motivo' => 'nullable|string|max:200',
+        ], [
+            'mensajes.required' => 'Debes ingresar la cantidad de mensajes a agregar.',
+            'mensajes.integer' => 'La cantidad de mensajes debe ser un número entero.',
+            'mensajes.min' => 'Debes agregar al menos 1 mensaje.',
+            'mensajes.max' => 'La cantidad máxima por ajuste es de 1,000,000 mensajes.',
+        ]);
+
+        $mensajes = (int) $validated['mensajes'];
+        $result = app(\App\Services\WhatsAppBillingService::class)->creditManualMessages(
+            $empresa->id,
+            $mensajes,
+            $user->id,
+            $validated['motivo'] ?? null
+        );
+
+        $formattedMessages = number_format($mensajes);
+        $formattedUsd = number_format((float) $result['amount_usd'], 2);
+
+        return back()->with('notification', [
+            'type' => 'success',
+            'message' => "Se agregaron {$formattedMessages} mensajes de WhatsApp a {$empresa->razon_social} (+\${$formattedUsd} USD acreditados).",
         ]);
     }
 

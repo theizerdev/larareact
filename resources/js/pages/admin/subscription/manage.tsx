@@ -19,6 +19,7 @@ import {
     Users,
     Gift,
     MessageSquare,
+    MessageSquarePlus,
     Bell,
     Send
 } from 'lucide-react';
@@ -37,6 +38,17 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTranslate } from '@/hooks/use-translate';
 import { StripeBalanceCard, StripeBalanceData } from '@/components/stripe-balance-card';
 
+interface EmpresaWhatsAppMessages {
+    balance_usd: number;
+    unit_cost_usd: number;
+    free_quota: number;
+    free_used: number;
+    free_remaining: number;
+    rollover_remaining: number;
+    paid_remaining_messages: number;
+    total_remaining_messages: number;
+}
+
 interface EmpresaItem {
     id: number;
     razon_social: string;
@@ -53,6 +65,7 @@ interface EmpresaItem {
     total_sucursales: number;
     last_reminder_sent_at?: string | null;
     reminder_sent_count?: number;
+    whatsapp_messages?: EmpresaWhatsAppMessages;
 }
 
 interface PagoPendiente {
@@ -100,6 +113,11 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
     const [editStatus, setEditStatus] = useState<string>('active');
     const [editFecha, setEditFecha] = useState<string>('');
     const [editSucursales, setEditSucursales] = useState<number>(1);
+
+    const [whatsappEmpresa, setWhatsappEmpresa] = useState<EmpresaItem | null>(null);
+    const [waMessagesToAdd, setWaMessagesToAdd] = useState<number>(500);
+    const [waReason, setWaReason] = useState<string>('');
+    const [waSubmitting, setWaSubmitting] = useState<boolean>(false);
 
     // Filtrar empresas
     const filteredEmpresas = useMemo(() => {
@@ -175,6 +193,33 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
         }, {
             onSuccess: () => setEditingEmpresa(null),
         });
+    };
+
+    const openWhatsAppDialog = (empresa: EmpresaItem) => {
+        setWhatsappEmpresa(empresa);
+        setWaMessagesToAdd(500);
+        setWaReason('');
+    };
+
+    const handleAddWhatsAppMessages = () => {
+        if (!whatsappEmpresa || waMessagesToAdd < 1 || waSubmitting) return;
+
+        setWaSubmitting(true);
+        router.post(
+            `/admin/monitoring/subscription/add-whatsapp-messages/${whatsappEmpresa.id}`,
+            {
+                mensajes: waMessagesToAdd,
+                motivo: waReason.trim() || undefined,
+            },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setWhatsappEmpresa(null);
+                    setWaReason('');
+                },
+                onFinish: () => setWaSubmitting(false),
+            }
+        );
     };
 
     const handleSendReminder = (emp: EmpresaItem) => {
@@ -490,6 +535,7 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
                                     <TableHead className="font-bold">{__('Estado Suscripción')}</TableHead>
                                     <TableHead className="font-bold">{__('Días Restantes')}</TableHead>
                                     <TableHead className="font-bold">{__('Capacidad Sucursales')}</TableHead>
+                                    <TableHead className="font-bold">{__('Mensajes WhatsApp')}</TableHead>
                                     <TableHead className="font-bold text-right">{__('Acción')}</TableHead>
                                 </TableRow>
                             </TableHeader>
@@ -558,9 +604,46 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
                                                 <span className="font-semibold">{emp.total_sucursales} / {emp.max_sucursales} {__('Max')}</span>
                                             </div>
                                         </TableCell>
+                                        <TableCell className="text-xs">
+                                            {emp.is_exempt ? (
+                                                <span className="font-bold text-purple-600 dark:text-purple-400">∞ {__('Ilimitado')}</span>
+                                            ) : emp.whatsapp_messages ? (
+                                                <div className="space-y-0.5">
+                                                    <Badge
+                                                        variant="outline"
+                                                        className={`text-[11px] font-bold ${
+                                                            emp.whatsapp_messages.total_remaining_messages <= 0
+                                                                ? 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                                                                : emp.whatsapp_messages.total_remaining_messages <= 50
+                                                                    ? 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                                                    : 'bg-teal-50 text-teal-700 border-teal-300 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
+                                                        }`}
+                                                    >
+                                                        {emp.whatsapp_messages.total_remaining_messages.toLocaleString()} {__('disp.')}
+                                                    </Badge>
+                                                    <p className="text-[10px] text-muted-foreground">
+                                                        {__('Plan')}: {emp.whatsapp_messages.free_remaining.toLocaleString()}
+                                                        {emp.whatsapp_messages.rollover_remaining > 0 ? ` · ${__('Acum')}: ${emp.whatsapp_messages.rollover_remaining.toLocaleString()}` : ''}
+                                                        {` · ${__('Extra')}: ${emp.whatsapp_messages.paid_remaining_messages.toLocaleString()}`}
+                                                    </p>
+                                                </div>
+                                            ) : (
+                                                <span className="text-muted-foreground">—</span>
+                                            )}
+                                        </TableCell>
                                         <TableCell className="text-right">
                                             {!emp.is_exempt && (
                                                 <div className="flex items-center justify-end gap-1.5">
+                                                    <Button 
+                                                        size="sm" 
+                                                        variant="outline" 
+                                                        onClick={() => openWhatsAppDialog(emp)} 
+                                                        className="h-8 gap-1 text-xs font-semibold text-teal-700 border-teal-300 hover:bg-teal-50 hover:text-teal-800 dark:text-teal-400 dark:border-teal-800 dark:hover:bg-teal-950"
+                                                        title={__('Aumentar mensajes de WhatsApp manualmente')}
+                                                    >
+                                                        <MessageSquarePlus className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                                                        {__('+ Mensajes')}
+                                                    </Button>
                                                     <Button 
                                                         size="sm" 
                                                         variant="outline" 
@@ -588,7 +671,7 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
 
                                 {filteredEmpresas.length === 0 && (
                                     <TableRow>
-                                        <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                                        <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                                             {__('No se encontraron empresas con los criterios seleccionados.')}
                                         </TableCell>
                                     </TableRow>
@@ -686,6 +769,120 @@ export default function SubscriptionManage({ empresas, pagosPendientes, stats, s
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setEditingEmpresa(null)}>{__('Cancelar')}</Button>
                         <Button onClick={handleSaveEmpresa} className="bg-indigo-600 hover:bg-indigo-700 font-bold">{__('Guardar Cambios')}</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Modal Aumentar Mensajes WhatsApp Manualmente */}
+            <Dialog open={whatsappEmpresa !== null} onOpenChange={(open) => !open && !waSubmitting && setWhatsappEmpresa(null)}>
+                <DialogContent className="max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <MessageSquarePlus className="h-5 w-5 text-teal-600" />
+                            {__('Aumentar Mensajes WhatsApp')}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {__('Acredita mensajes adicionales de forma inmediata a')} <span className="font-semibold text-foreground">{whatsappEmpresa?.razon_social}</span>.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {whatsappEmpresa && (
+                        <div className="space-y-4 py-2">
+                            {/* Resumen actual del cliente */}
+                            <div className="grid grid-cols-3 gap-2 rounded-xl border bg-slate-50 dark:bg-slate-900/60 p-3 text-center">
+                                <div>
+                                    <p className="text-[10px] uppercase font-semibold text-muted-foreground">{__('Plan / Ciclo')}</p>
+                                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                        {(whatsappEmpresa.whatsapp_messages?.free_remaining ?? 0).toLocaleString()}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase font-semibold text-muted-foreground">{__('Extra / Prepago')}</p>
+                                    <p className="text-sm font-bold text-teal-600 dark:text-teal-400">
+                                        {(whatsappEmpresa.whatsapp_messages?.paid_remaining_messages ?? 0).toLocaleString()}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase font-semibold text-muted-foreground">{__('Total Actual')}</p>
+                                    <p className="text-sm font-black text-indigo-600 dark:text-indigo-400">
+                                        {(whatsappEmpresa.whatsapp_messages?.total_remaining_messages ?? 0).toLocaleString()}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* Atajos de cantidad */}
+                            <div className="space-y-1.5">
+                                <Label className="text-xs font-bold text-muted-foreground uppercase">{__('Paquetes Rápidos')}</Label>
+                                <div className="grid grid-cols-4 gap-2">
+                                    {[100, 500, 1000, 5000].map((qty) => (
+                                        <Button
+                                            key={qty}
+                                            type="button"
+                                            variant={waMessagesToAdd === qty ? 'default' : 'outline'}
+                                            size="sm"
+                                            onClick={() => setWaMessagesToAdd(qty)}
+                                            className={`text-xs h-8 font-bold ${waMessagesToAdd === qty ? 'bg-teal-600 hover:bg-teal-700 text-white' : ''}`}
+                                        >
+                                            +{qty.toLocaleString()}
+                                        </Button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div>
+                                <Label className="text-xs font-semibold">{__('Cantidad de mensajes a agregar')}</Label>
+                                <Input
+                                    type="number"
+                                    min={1}
+                                    max={1000000}
+                                    value={waMessagesToAdd}
+                                    onChange={(e) => setWaMessagesToAdd(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                    className="mt-1 font-mono font-bold"
+                                />
+                            </div>
+
+                            <div>
+                                <Label className="text-xs font-semibold">{__('Motivo / Nota (opcional)')}</Label>
+                                <Input
+                                    type="text"
+                                    maxLength={200}
+                                    placeholder={__('Ej: Cortesía, pago en efectivo, ajuste soporte...')}
+                                    value={waReason}
+                                    onChange={(e) => setWaReason(e.target.value)}
+                                    className="mt-1 text-xs"
+                                />
+                            </div>
+
+                            {/* Vista previa de acreditación */}
+                            <div className="rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/70 dark:bg-teal-950/30 p-3 text-xs space-y-1">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-muted-foreground">{__('Equivalente en saldo prepago:')}</span>
+                                    <span className="font-mono font-bold text-teal-700 dark:text-teal-300">
+                                        +${((waMessagesToAdd || 0) * (whatsappEmpresa.whatsapp_messages?.unit_cost_usd ?? 0.005)).toFixed(4)} USD
+                                    </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-muted-foreground">{__('Nuevo total disponible:')}</span>
+                                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                                        {((whatsappEmpresa.whatsapp_messages?.total_remaining_messages ?? 0) + (waMessagesToAdd || 0)).toLocaleString()} {__('mensajes')}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <DialogFooter>
+                        <Button variant="outline" disabled={waSubmitting} onClick={() => setWhatsappEmpresa(null)}>
+                            {__('Cancelar')}
+                        </Button>
+                        <Button
+                            onClick={handleAddWhatsAppMessages}
+                            disabled={waSubmitting || waMessagesToAdd < 1}
+                            className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5"
+                        >
+                            <MessageSquarePlus className="h-4 w-4" />
+                            {waSubmitting ? __('Acreditando...') : __('Acreditar Mensajes')}
+                        </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

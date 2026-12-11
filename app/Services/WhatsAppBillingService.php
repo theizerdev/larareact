@@ -392,6 +392,82 @@ class WhatsAppBillingService
     }
 
     /**
+     * Resumen ligero de mensajes disponibles para listados administrativos (sin cargar historial).
+     */
+    public function getEmpresaMessageStats(Empresa $empresa): array
+    {
+        $this->syncCycleReset($empresa);
+        $pricing = $this->resolvePricingForEmpresa($empresa);
+
+        $balance = round((float) ($empresa->whatsapp_balance_usd ?? 0), 4);
+        $used = (int) ($empresa->whatsapp_messages_used_cycle ?? 0);
+        $freeRemaining = max(0, $pricing['free_quota'] - $used);
+        $rolloverRemaining = Schema::hasColumn('empresas', 'whatsapp_rollover_messages')
+            ? max(0, (int) ($empresa->whatsapp_rollover_messages ?? 0))
+            : 0;
+        $unitCost = $pricing['unit_cost_usd'];
+        $paidRemaining = $unitCost > 0 ? (int) floor(($balance + 1e-9) / $unitCost) : 0;
+
+        return [
+            'balance_usd' => $balance,
+            'unit_cost_usd' => $unitCost,
+            'free_quota' => $pricing['free_quota'],
+            'free_used' => $used,
+            'free_remaining' => $freeRemaining,
+            'rollover_remaining' => $rolloverRemaining,
+            'paid_remaining_messages' => $paidRemaining,
+            'total_remaining_messages' => $freeRemaining + $rolloverRemaining + $paidRemaining,
+        ];
+    }
+
+    /**
+     * Acredita manualmente mensajes de WhatsApp a una empresa desde el panel de Super Admin.
+     */
+    public function creditManualMessages(
+        int $empresaId,
+        int $messageCount,
+        ?int $adminUserId = null,
+        ?string $reason = null
+    ): array {
+        return DB::transaction(function () use ($empresaId, $messageCount, $adminUserId, $reason) {
+            /** @var Empresa $empresa */
+            $empresa = Empresa::withoutGlobalScopes()->where('id', $empresaId)->lockForUpdate()->firstOrFail();
+            $pricing = $this->resolvePricingForEmpresa($empresa);
+            $unitCost = max(0.0001, (float) $pricing['unit_cost_usd']);
+            $amountUsd = round($messageCount * $unitCost, 4);
+
+            $balance = round((float) ($empresa->whatsapp_balance_usd ?? 0), 4);
+            $newBalance = round($balance + $amountUsd, 4);
+
+            $empresa->whatsapp_balance_usd = $newBalance;
+            $empresa->save();
+
+            $baseDescription = trim((string) ($reason ?: 'Aumento manual de mensajes WhatsApp por administrador'));
+            $tx = null;
+
+            if (Schema::hasTable('whatsapp_wallet_transactions')) {
+                $tx = WhatsAppWalletTransaction::create([
+                    'empresa_id' => $empresaId,
+                    'user_id' => $adminUserId,
+                    'tipo' => 'adjustment',
+                    'monto_usd' => $amountUsd,
+                    'saldo_anterior' => $balance,
+                    'saldo_nuevo' => $newBalance,
+                    'descripcion' => "{$baseDescription} (+{$messageCount} mensajes)",
+                ]);
+            }
+
+            return [
+                'messages_added' => $messageCount,
+                'amount_usd' => $amountUsd,
+                'unit_cost_usd' => $unitCost,
+                'balance_usd' => $newBalance,
+                'transaction' => $tx,
+            ];
+        });
+    }
+
+    /**
      * Acredita una compra de mensajes (mínimo 100 mensajes).
      */
     public function creditTopup(
