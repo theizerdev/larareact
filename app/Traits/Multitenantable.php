@@ -47,7 +47,7 @@ trait Multitenantable
                     ->whereIn('roles.name', ['Super Administrador', 'super-admin', 'Super Admin'])
                     ->exists();
 
-            if ($isSuperAdmin) {
+            if ($isSuperAdmin && ! \App\Http\Middleware\TenantSwitchMiddleware::isSwitched()) {
                 return;
             }
 

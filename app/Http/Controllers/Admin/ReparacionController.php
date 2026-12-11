@@ -615,18 +615,31 @@ class ReparacionController extends Controller
         }
 
         if ($request->filled('crm_bot_draft_id')) {
-            $draft = CrmBotDraft::query()
+            $draftQuery = CrmBotDraft::query()
                 ->where('empresa_id', $empresaId)
-                ->where('contact_id', $request->integer('crm_contact_id'))
                 ->where('type', 'repair')
-                ->where('status', 'attended')
-                ->findOrFail($request->integer('crm_bot_draft_id'));
+                ->whereIn('status', ['draft', 'attended']);
+
+            if ($request->filled('crm_contact_id')) {
+                $draftQuery->where('contact_id', $request->integer('crm_contact_id'));
+            }
+
+            $draft = $draftQuery->findOrFail($request->integer('crm_bot_draft_id'));
             $draftPayload = $draft->payload ?? [];
             $prefill['crm_bot_draft_id'] = $draft->id;
-            $prefill['cliente_nombre'] = (string) ($draftPayload['customer_name'] ?? $prefill['cliente_nombre']);
-            $prefill['cliente_telefono'] = (string) ($draftPayload['customer_phone'] ?? $prefill['cliente_telefono']);
-            $prefill['dispositivo'] = (string) ($draftPayload['device'] ?? $prefill['dispositivo']);
-            $prefill['descripcion_falla'] = (string) ($draftPayload['issue'] ?? $prefill['descripcion_falla']);
+            $prefill['crm_contact_id'] = $prefill['crm_contact_id'] ?? $draft->contact_id;
+            $prefill['cliente_nombre'] = (string) ($draftPayload['customer_name'] ?? $prefill['cliente_nombre'] ?? '');
+            $prefill['cliente_telefono'] = (string) ($draftPayload['customer_phone'] ?? $prefill['cliente_telefono'] ?? '');
+            $prefill['dispositivo'] = (string) ($draftPayload['device_normalized'] ?? $draftPayload['device'] ?? $prefill['dispositivo'] ?? '');
+            $prefill['descripcion_falla'] = (string) ($draftPayload['issue'] ?? $prefill['descripcion_falla'] ?? '');
+            $prefill['marca_id'] = ! empty($draftPayload['marca_id']) ? (int) $draftPayload['marca_id'] : null;
+            $prefill['marca_nombre'] = (string) ($draftPayload['marca_nombre'] ?? '');
+            $prefill['modelo_id'] = ! empty($draftPayload['modelo_id']) ? (int) $draftPayload['modelo_id'] : null;
+            $prefill['modelo_nombre'] = (string) ($draftPayload['modelo_nombre'] ?? '');
+
+            if (! empty($draft->sucursal_id) && empty($sucursalId)) {
+                $sucursalId = (int) $draft->sucursal_id;
+            }
         }
 
         return Inertia::render('admin/Reparaciones/Create', [
@@ -913,12 +926,16 @@ class ReparacionController extends Controller
         $empresaId = $user->empresa_id;
         $crmBotDraft = null;
         if (! empty($validated['crm_bot_draft_id'])) {
-            $crmBotDraft = CrmBotDraft::query()
+            $draftQuery = CrmBotDraft::query()
                 ->where('empresa_id', $empresaId)
-                ->where('contact_id', (int) ($validated['crm_contact_id'] ?? 0))
                 ->where('type', 'repair')
-                ->where('status', 'attended')
-                ->findOrFail((int) $validated['crm_bot_draft_id']);
+                ->whereIn('status', ['draft', 'attended']);
+
+            if (! empty($validated['crm_contact_id'])) {
+                $draftQuery->where('contact_id', (int) $validated['crm_contact_id']);
+            }
+
+            $crmBotDraft = $draftQuery->findOrFail((int) $validated['crm_bot_draft_id']);
             unset($validated['crm_bot_draft_id']);
         }
         unset($validated['crm_contact_id']);

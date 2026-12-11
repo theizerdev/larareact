@@ -49,11 +49,11 @@ class CrmConversationLifecycleService
             ];
 
             if ($fromStatus === CrmConversation::WORKFLOW_WAITING_CUSTOMER && $conversation->workflow_status_entered_at) {
-                $updates['waiting_customer_minutes'] = (int) $conversation->waiting_customer_minutes
-                    + $conversation->workflow_status_entered_at->diffInMinutes($now);
+                $elapsedMinutes = max(0, (int) floor($conversation->workflow_status_entered_at->diffInMinutes($now)));
+                $updates['waiting_customer_minutes'] = max(0, (int) $conversation->waiting_customer_minutes) + $elapsedMinutes;
             } elseif ($fromStatus === CrmConversation::WORKFLOW_WAITING_INTERNAL && $conversation->workflow_status_entered_at) {
-                $updates['waiting_internal_minutes'] = (int) $conversation->waiting_internal_minutes
-                    + $conversation->workflow_status_entered_at->diffInMinutes($now);
+                $elapsedMinutes = max(0, (int) floor($conversation->workflow_status_entered_at->diffInMinutes($now)));
+                $updates['waiting_internal_minutes'] = max(0, (int) $conversation->waiting_internal_minutes) + $elapsedMinutes;
             }
 
             if ($toStatus === CrmConversation::WORKFLOW_RESOLVED) {

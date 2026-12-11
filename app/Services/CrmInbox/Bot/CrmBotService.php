@@ -4,6 +4,7 @@ namespace App\Services\CrmInbox\Bot;
 
 use App\Models\CrmInbox\CrmBotRule;
 use App\Models\CrmInbox\CrmBotDraft;
+use App\Services\DeviceCatalogMatcherService;
 use App\Models\CrmInbox\CrmBotSetting;
 use App\Models\CrmInbox\CrmContact;
 use App\Models\CrmInbox\CrmConversation;
@@ -110,6 +111,36 @@ class CrmBotService
 
         if (! empty($decision['crm_draft']) && $conversation->contact) {
             $draft = $decision['crm_draft'];
+            $draftPayload = is_array($draft['payload'] ?? null) ? $draft['payload'] : [];
+
+            if (($draft['type'] ?? null) === 'repair' && ! empty($draftPayload['device'])) {
+                try {
+                    $resolved = app(DeviceCatalogMatcherService::class)->resolveDevice(
+                        rawDevice: (string) $draftPayload['device'],
+                        empresaId: (int) $conversation->empresa_id,
+                        sucursalId: $conversation->sucursal_id ? (int) $conversation->sucursal_id : null,
+                        autoCreate: true,
+                    );
+
+                    $draftPayload = array_merge($draftPayload, [
+                        'marca_id' => $resolved['marca_id'],
+                        'marca_nombre' => $resolved['marca_nombre'],
+                        'marca_match_type' => $resolved['marca_match_type'],
+                        'modelo_id' => $resolved['modelo_id'],
+                        'modelo_nombre' => $resolved['modelo_nombre'],
+                        'modelo_match_type' => $resolved['modelo_match_type'],
+                        'device_normalized' => $resolved['device_normalized'],
+                        'catalog_auto_created' => $resolved['catalog_auto_created'],
+                    ]);
+                } catch (\Throwable $e) {
+                    Log::warning('DeviceCatalogMatcherService failed during bot draft creation', [
+                        'conversation_id' => $conversation->id,
+                        'device' => $draftPayload['device'] ?? null,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+
             CrmBotDraft::create([
                 'empresa_id' => $conversation->empresa_id,
                 'sucursal_id' => $conversation->sucursal_id,
@@ -117,7 +148,7 @@ class CrmBotService
                 'conversation_id' => $conversation->id,
                 'type' => $draft['type'],
                 'status' => 'draft',
-                'payload' => $draft['payload'],
+                'payload' => $draftPayload,
             ]);
         }
 
