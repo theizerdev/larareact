@@ -21,8 +21,8 @@ class SuperAdminDashboardController extends Controller
     {
         $user = auth()->user();
 
-        // Verificar que el usuario tenga rol de Super Administrador o sea de la empresa principal (ID 1)
-        if ($user->empresa_id !== 1 && ! $user->hasRole('Super Administrador') && ! $user->hasRole('super-admin')) {
+        // Verificar que el usuario tenga rol de Super Administrador
+        if (! $user || ! $user->isSuperAdmin()) {
             abort(403, 'No tiene permisos para acceder al Dashboard de Super Administrador.');
         }
 

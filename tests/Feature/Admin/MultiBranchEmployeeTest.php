@@ -672,6 +672,8 @@ class MultiBranchEmployeeTest extends TestCase
             'whatsapp_verified_at' => now(),
         ])->save();
 
+        $this->assertFalse($empleado->user->isSuperAdmin());
+
         $loginRes = $this->withoutMiddleware([CheckSubscriptionStatus::class, EnsureWhatsAppIsVerified::class])
             ->post('/login', [
                 'email' => 'theizer.emp1@demo.test',
@@ -686,5 +688,15 @@ class MultiBranchEmployeeTest extends TestCase
             'sucursal_id' => $branch2->id,
             'sucursal_nombre' => 'Guadalajara',
         ]);
+
+        // Un Técnico en empresa_id = 1 debe ir al dashboard de taller, NO al dashboard de SuperAdmin
+        $dashboardRes = $this->withoutMiddleware([CheckSubscriptionStatus::class, EnsureWhatsAppIsVerified::class])
+            ->get('/dashboard');
+        $dashboardRes->assertRedirect(route('admin.vendedor.dashboard', ['view' => 'taller']));
+
+        // Y debe recibir 403 si intenta acceder directamente al dashboard de SuperAdmin
+        $this->withoutMiddleware([CheckSubscriptionStatus::class, EnsureWhatsAppIsVerified::class])
+            ->get('/superadministrador/dashboard0')
+            ->assertStatus(403);
     }
 }

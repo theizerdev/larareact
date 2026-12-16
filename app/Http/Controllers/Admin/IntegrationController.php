@@ -57,9 +57,9 @@ class IntegrationController extends Controller
             }
         }
 
-        // Comprobar si el usuario es SuperAdmin o pertenece a la Empresa 1 (Dueño del SaaS)
+        // Comprobar si el usuario es SuperAdmin
         $user = $request->user();
-        $isSuperAdmin = $user->hasRole('Super Administrador') || $user->hasRole('super-admin') || $empresa->id === 1;
+        $isSuperAdmin = $user ? $user->isSuperAdmin() : false;
 
         return inertia('admin/integrations/index', [
             'is_super_admin' => $isSuperAdmin,

@@ -21,15 +21,14 @@ class DashboardController extends Controller
     {
         $user = auth()->user();
 
-        // Si el usuario es Super Administrador o pertenece a la empresa principal (SaaS Owner ID 1),
-        // ser redirigido directamente al dashboard exclusivo de suscripciones
-        if ($user && ($user->empresa_id === 1 || $user->hasRole('Super Administrador') || $user->hasRole('super-admin'))) {
+        // Si el usuario es Super Administrador, dirigir al dashboard exclusivo de suscripciones
+        if ($user && $user->isSuperAdmin()) {
             return redirect('/superadministrador/dashboard0');
         }
 
         $isTecnico = $user && ($user->hasRole('Técnico') || $user->hasRole('tecnico') || $user->hasRole('Tecnico'));
         $isVendedor = $user && ($user->hasRole('Vendedor') || $user->hasRole('vendedor') || $user->hasRole('Seller'));
-        $isAdmin = $user && ($user->hasRole('Administrador') || $user->hasRole('Super Administrador') || $user->hasRole('super-admin') || $user->hasRole('Admin'));
+        $isAdmin = $user && ($user->isSuperAdmin() || $user->hasRole('Administrador') || $user->hasRole('Admin'));
 
         // Si el usuario es Híbrido (Técnico y Vendedor), Vendedor o Técnico (y no es Admin), dirigir al Dashboard Híbrido con Selector de Vista
         if (($isVendedor || $isTecnico) && !$isAdmin) {
