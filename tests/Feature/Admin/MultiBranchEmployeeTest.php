@@ -635,4 +635,56 @@ class MultiBranchEmployeeTest extends TestCase
             ->postJson('/branch-switch', ['sucursal_id' => $this->sucursalOtraEmpresa->id]);
         $resOther->assertStatus(403);
     }
+
+    public function test_employee_in_primary_company_id_1_with_multiple_branches_selects_and_switches_branches(): void
+    {
+        $branch1 = Sucursal::create([
+            'empresa_id' => 1,
+            'nombre' => 'Ciudad de México',
+            'status' => true,
+        ]);
+        $branch2 = Sucursal::create([
+            'empresa_id' => 1,
+            'nombre' => 'Guadalajara',
+            'status' => true,
+        ]);
+
+        Role::create([
+            'empresa_id' => 1,
+            'name' => 'Técnico',
+            'guard_name' => 'web',
+        ]);
+
+        $empleado = app(EmployeeService::class)->create([
+            'nombres' => 'Theizer',
+            'apellidos' => 'Gonzalez',
+            'email' => 'theizer.emp1@demo.test',
+            'porcentaje_comision' => 5,
+            'sucursal_id' => $branch1->id,
+            'sucursal_ids' => [$branch1->id, $branch2->id],
+            'crear_usuario' => true,
+            'password' => 'Secret123!',
+            'rol' => 'Técnico',
+        ], 1);
+
+        $empleado->user->forceFill([
+            'email_verified_at' => now(),
+            'whatsapp_verified_at' => now(),
+        ])->save();
+
+        $loginRes = $this->withoutMiddleware([CheckSubscriptionStatus::class, EnsureWhatsAppIsVerified::class])
+            ->post('/login', [
+                'email' => 'theizer.emp1@demo.test',
+                'password' => 'Secret123!',
+            ]);
+        $loginRes->assertRedirect(route('branch.select'));
+
+        $switchRes = $this->withoutMiddleware([CheckSubscriptionStatus::class, EnsureWhatsAppIsVerified::class])
+            ->postJson('/branch-switch', ['sucursal_id' => $branch2->id]);
+        $switchRes->assertOk()->assertJson([
+            'success' => true,
+            'sucursal_id' => $branch2->id,
+            'sucursal_nombre' => 'Guadalajara',
+        ]);
+    }
 }

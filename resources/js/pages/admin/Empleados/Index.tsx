@@ -979,7 +979,7 @@ export default function EmpleadosIndex({
                                                 </Select>
                                             </div>
 
-                                            {sucursales.length > 1 && (
+                                            {sucursales.length > 0 && (
                                                 <div className="space-y-2 sm:col-span-2 p-3.5 rounded-xl border bg-slate-50/70 dark:bg-slate-900/40">
                                                     <div className="flex items-center justify-between gap-2">
                                                         <Label className="text-xs font-bold flex items-center gap-1.5">
@@ -1041,6 +1041,11 @@ export default function EmpleadosIndex({
                                                             );
                                                         })}
                                                     </div>
+                                                    {sucursales.length === 1 && (
+                                                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                                            {__('Actualmente esta empresa solo tiene 1 sucursal activa. Al registrar más sucursales aparecerán aquí para vincular al empleado.')}
+                                                        </p>
+                                                    )}
                                                     {errors.sucursal_ids && (
                                                         <p className="text-xs text-destructive">{errors.sucursal_ids}</p>
                                                     )}

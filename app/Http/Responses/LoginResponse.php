@@ -24,7 +24,7 @@ class LoginResponse implements LoginResponseContract
                 TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY,
             ]);
 
-            if ($user && ! $user->isSuperAdmin() && $user->hasMultipleSucursales()) {
+            if ($user && ! $user->hasSuperAdminRole() && $user->hasMultipleSucursales()) {
                 $request->session()->put(TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY, true);
             }
         }

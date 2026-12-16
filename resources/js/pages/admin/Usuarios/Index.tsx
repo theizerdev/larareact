@@ -849,7 +849,7 @@ return;
                                 {errors.sucursal_id && <p className="text-red-500 text-xs mt-1">{errors.sucursal_id}</p>}
                             </div>
 
-                            {canManageCompanyBranches && filteredSucursales.length > 1 && (
+                            {canManageCompanyBranches && filteredSucursales.length > 0 && (
                                 <div className="md:col-span-2 space-y-2 rounded-xl border bg-slate-50/70 dark:bg-slate-900/40 p-3">
                                     <div className="flex items-center justify-between gap-2">
                                         <Label className="text-xs font-semibold flex items-center gap-1.5">
@@ -909,6 +909,11 @@ return;
                                             );
                                         })}
                                     </div>
+                                    {filteredSucursales.length === 1 && (
+                                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                            {__('Actualmente esta empresa solo tiene 1 sucursal activa. Al registrar más sucursales aparecerán aquí para vincular al usuario.')}
+                                        </p>
+                                    )}
                                     {errors.sucursal_ids && <p className="text-red-500 text-xs mt-1">{errors.sucursal_ids}</p>}
                                 </div>
                             )}

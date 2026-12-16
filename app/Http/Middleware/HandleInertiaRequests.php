@@ -249,16 +249,17 @@ class HandleInertiaRequests extends Middleware
                 'is_tenant' => \App\Services\Tenancy\TenantManager::currentTenantId() !== null || ($empresa && $empresa->id > 1),
             ],
 
-            'tenant_context' => (function () use ($user, $empresa, $activeSucursal, $isSuperAdmin) {
+            'tenant_context' => (function () use ($user, $empresa, $activeSucursal) {
+                $isStrictSuperAdmin = $user ? $user->hasSuperAdminRole() : false;
                 $isCompanyAdmin = $user ? $user->isCompanyAdmin() : false;
-                $availableBranches = ($user && ! $isSuperAdmin)
+                $availableBranches = ($user && ! $isStrictSuperAdmin)
                     ? $user->getAvailableSucursales()
                     : collect();
                 $primarySucursalId = $user?->getPrimarySucursalId();
-                $canSwitchBranch = ! $isSuperAdmin && $availableBranches->count() > 1;
+                $canSwitchBranch = ! $isStrictSuperAdmin && $availableBranches->count() > 1;
 
                 return [
-                    'is_super_admin' => $isSuperAdmin,
+                    'is_super_admin' => $isStrictSuperAdmin,
                     'is_company_admin' => $isCompanyAdmin,
                     'is_switched' => \App\Http\Middleware\TenantSwitchMiddleware::isSwitched()
                         || \App\Http\Middleware\TenantSwitchMiddleware::isBranchSwitched(),

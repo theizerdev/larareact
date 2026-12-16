@@ -16,7 +16,7 @@ class BranchSelectionController extends Controller
             return redirect()->route('login');
         }
 
-        if ($user->isSuperAdmin()) {
+        if ($user->hasSuperAdminRole()) {
             $request->session()->forget(TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY);
 
             return redirect()->route('dashboard');
@@ -75,7 +75,7 @@ class BranchSelectionController extends Controller
             return redirect()->route('login');
         }
 
-        if ($user->isSuperAdmin()) {
+        if ($user->hasSuperAdminRole()) {
             return $request->wantsJson()
                 ? response()->json(['message' => __('El Super Administrador utiliza el selector global.')], 422)
                 : redirect()->route('dashboard');

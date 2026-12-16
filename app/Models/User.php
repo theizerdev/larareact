@@ -110,6 +110,19 @@ class User extends Authenticatable implements PasskeyUser
                 ->exists();
     }
 
+    public function hasSuperAdminRole(): bool
+    {
+        return $this->id === 1
+            || $this->hasRole('Super Administrador')
+            || $this->hasRole('super-admin')
+            || $this->hasRole('Super Admin')
+            || \Illuminate\Support\Facades\DB::table('model_has_roles')
+                ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                ->where('model_has_roles.model_id', $this->id)
+                ->whereIn('roles.name', ['Super Administrador', 'super-admin', 'Super Admin'])
+                ->exists();
+    }
+
     /**
      * Get the attributes that should be cast.
      *
@@ -147,7 +160,7 @@ class User extends Authenticatable implements PasskeyUser
 
     public function isCompanyAdmin(): bool
     {
-        if ($this->isSuperAdmin()) {
+        if ($this->hasSuperAdminRole()) {
             return false;
         }
 
@@ -180,7 +193,7 @@ class User extends Authenticatable implements PasskeyUser
 
     public function getAvailableSucursales(): \Illuminate\Support\Collection
     {
-        if ($this->isSuperAdmin() || ! $this->empresa_id) {
+        if ($this->hasSuperAdminRole() || ! $this->empresa_id) {
             return collect();
         }
 
@@ -221,10 +234,10 @@ class User extends Authenticatable implements PasskeyUser
     public function canAccessSucursal(?int $sucursalId): bool
     {
         if ($sucursalId === null) {
-            return $this->isSuperAdmin() || $this->isCompanyAdmin();
+            return $this->hasSuperAdminRole() || $this->isCompanyAdmin();
         }
 
-        if ($this->isSuperAdmin()) {
+        if ($this->hasSuperAdminRole()) {
             return true;
         }
 

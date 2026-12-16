@@ -87,7 +87,7 @@ class TenantSwitchMiddleware
             return $next($request);
         }
 
-        if ($user->isSuperAdmin()) {
+        if ($user->hasSuperAdminRole()) {
             $empresaId = $request->session()->get(self::SESSION_EMPRESA_KEY);
             if (! $empresaId) {
                 return $next($request);
