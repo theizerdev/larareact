@@ -127,6 +127,22 @@ class HandleInertiaRequests extends Middleware
                     return 0;
                 }
             })(),
+            'pending_pre_ventas_count' => fn () => (function () use ($request) {
+                $user = $request->user();
+                if (! $user || ! $user->empresa_id) {
+                    return 0;
+                }
+
+                try {
+                    return \App\Models\CrmInbox\CrmBotDraft::query()
+                        ->where('empresa_id', $user->empresa_id)
+                        ->where('type', 'sale')
+                        ->whereIn('status', ['draft', 'attended'])
+                        ->count();
+                } catch (\Throwable) {
+                    return 0;
+                }
+            })(),
             'portal_budget_responses' => fn () => (function () use ($request) {
                 $user = $request->user();
                 if (! $user) {
