@@ -233,14 +233,35 @@ class HandleInertiaRequests extends Middleware
                 'is_tenant' => \App\Services\Tenancy\TenantManager::currentTenantId() !== null || ($empresa && $empresa->id > 1),
             ],
 
-            'tenant_context' => [
-                'is_super_admin' => $isSuperAdmin,
-                'is_switched' => \App\Http\Middleware\TenantSwitchMiddleware::isSwitched(),
-                'empresa_id' => $empresa?->id,
-                'empresa_nombre' => $empresa?->nombre_comercial ?: ($empresa?->razon_social ?? 'Base Central'),
-                'sucursal_id' => $activeSucursal?->id,
-                'sucursal_nombre' => $activeSucursal?->nombre,
-            ],
+            'tenant_context' => (function () use ($user, $empresa, $activeSucursal, $isSuperAdmin) {
+                $isCompanyAdmin = $user ? $user->isCompanyAdmin() : false;
+                $availableBranches = ($user && ! $isSuperAdmin)
+                    ? $user->getAvailableSucursales()
+                    : collect();
+                $primarySucursalId = $user?->getPrimarySucursalId();
+                $canSwitchBranch = ! $isSuperAdmin && $availableBranches->count() > 1;
+
+                return [
+                    'is_super_admin' => $isSuperAdmin,
+                    'is_company_admin' => $isCompanyAdmin,
+                    'is_switched' => \App\Http\Middleware\TenantSwitchMiddleware::isSwitched()
+                        || \App\Http\Middleware\TenantSwitchMiddleware::isBranchSwitched(),
+                    'can_switch_branch' => $canSwitchBranch,
+                    'empresa_id' => $empresa?->id,
+                    'empresa_nombre' => $empresa?->nombre_comercial ?: ($empresa?->razon_social ?? 'Base Central'),
+                    'sucursal_id' => $activeSucursal?->id,
+                    'sucursal_nombre' => $activeSucursal?->nombre,
+                    'available_sucursales' => $canSwitchBranch
+                        ? $availableBranches->map(fn ($s) => [
+                            'id' => $s->id,
+                            'nombre' => $s->nombre,
+                            'direccion' => $s->direccion,
+                            'telefono' => $s->telefono,
+                            'is_primary' => $primarySucursalId !== null && (int) $s->id === (int) $primarySucursalId,
+                        ])->values()
+                        : [],
+                ];
+            })(),
           
         ];
     }

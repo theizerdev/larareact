@@ -40,13 +40,24 @@ interface EmpresaOption {
     sucursales: SucursalOption[];
 }
 
+interface AvailableSucursalOption {
+    id: number;
+    nombre: string;
+    direccion?: string | null;
+    telefono?: string | null;
+    is_primary?: boolean;
+}
+
 interface TenantContextProp {
     is_super_admin: boolean;
+    is_company_admin?: boolean;
     is_switched: boolean;
+    can_switch_branch?: boolean;
     empresa_id: number | null;
     empresa_nombre: string;
     sucursal_id: number | null;
     sucursal_nombre: string | null;
+    available_sucursales?: AvailableSucursalOption[];
 }
 
 function getCsrfToken(): string {
@@ -65,8 +76,17 @@ export default function SuperAdminTenantSwitcher() {
     const [search, setSearch] = useState('');
     const [selectedEmpresaId, setSelectedEmpresaId] = useState<number | null>(null);
     const [selectedSucursalId, setSelectedSucursalId] = useState<number | null>(null);
+    const [branchDialogOpen, setBranchDialogOpen] = useState(false);
+    const [branchSearch, setBranchSearch] = useState('');
+    const [activeBranchId, setActiveBranchId] = useState<number | null>(ctx?.sucursal_id ?? null);
 
     const isSuperAdmin = Boolean(ctx?.is_super_admin);
+    const isCompanyAdmin = Boolean(ctx?.is_company_admin);
+    const canSwitchBranch = !isSuperAdmin && Boolean(ctx?.can_switch_branch);
+    const availableSucursales = useMemo(
+        () => ctx?.available_sucursales ?? [],
+        [ctx?.available_sucursales],
+    );
     const isSwitched = Boolean(ctx?.is_switched);
 
     useEffect(() => {
@@ -191,10 +211,61 @@ export default function SuperAdminTenantSwitcher() {
         }
     };
 
+    const filteredBranchOptions = useMemo(() => {
+        const term = branchSearch.trim().toLowerCase();
+        if (!term) return availableSucursales;
+        return availableSucursales.filter(
+            (s) =>
+                s.nombre.toLowerCase().includes(term) ||
+                (s.direccion || '').toLowerCase().includes(term),
+        );
+    }, [availableSucursales, branchSearch]);
+
+    const handleOpenBranchSwitch = () => {
+        setActiveBranchId(ctx?.sucursal_id ?? null);
+        setBranchSearch('');
+        setBranchDialogOpen(true);
+    };
+
+    const handleApplyBranchSwitch = async () => {
+        if (!isCompanyAdmin && activeBranchId === null) return;
+        setSubmitting(true);
+        try {
+            const res = await fetch('/branch-switch', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': getCsrfToken(),
+                },
+                body: JSON.stringify({
+                    sucursal_id: activeBranchId,
+                }),
+            });
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || 'No se pudo cambiar de sucursal.');
+            }
+
+            const data = await res.json();
+            toast.success(
+                `Sucursal activa: ${data.sucursal_nombre || 'Todas las sucursales'}`,
+            );
+            setBranchDialogOpen(false);
+            window.location.reload();
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Error al cambiar de sucursal.');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
     if (!ctx) return null;
 
     const empresaLabel = ctx.empresa_nombre || 'Base Central';
-    const sucursalLabel = ctx.sucursal_nombre || (isSwitched ? 'Todas las sucursales' : null);
+    const sucursalLabel = ctx.sucursal_nombre || (isSwitched || isCompanyAdmin ? 'Todas las sucursales' : null);
+    const isInteractive = isSuperAdmin || canSwitchBranch;
 
     const pillContent = (
         <div
@@ -203,12 +274,14 @@ export default function SuperAdminTenantSwitcher() {
                 isSwitched
                     ? 'border-amber-500/50 bg-amber-500/15 text-amber-900 hover:bg-amber-500/25 dark:text-amber-200'
                     : 'border-slate-200/80 bg-slate-50/90 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-200 dark:hover:bg-slate-800/80',
-                isSuperAdmin && 'cursor-pointer',
+                isInteractive && 'cursor-pointer',
             )}
             title={
                 isSuperAdmin
                     ? 'Haz clic para cambiar de empresa y sucursal'
-                    : `${empresaLabel}${sucursalLabel ? ` · ${sucursalLabel}` : ''}`
+                    : canSwitchBranch
+                      ? 'Haz clic para cambiar de sucursal'
+                      : `${empresaLabel}${sucursalLabel ? ` · ${sucursalLabel}` : ''}`
             }
         >
             <span className="relative flex size-2 shrink-0">
@@ -236,20 +309,154 @@ export default function SuperAdminTenantSwitcher() {
             </span>
             {sucursalLabel && (
                 <>
-                    <span className="hidden text-muted-foreground/60 md:inline">·</span>
-                    <span className="hidden max-w-[130px] truncate text-muted-foreground md:inline">
+                    <span className={cn('text-muted-foreground/60', !canSwitchBranch && 'hidden md:inline')}>·</span>
+                    <span className={cn('max-w-[130px] truncate text-muted-foreground', !canSwitchBranch && 'hidden md:inline')}>
                         {sucursalLabel}
                     </span>
                 </>
             )}
-            {isSuperAdmin && (
+            {isInteractive && (
                 <ArrowLeftRight className="ml-0.5 size-3 shrink-0 opacity-70" />
             )}
         </div>
     );
 
-    if (!isSuperAdmin) {
+    if (!isSuperAdmin && !canSwitchBranch) {
         return <div className="hidden sm:flex">{pillContent}</div>;
+    }
+
+    if (canSwitchBranch) {
+        return (
+            <>
+                <button
+                    type="button"
+                    onClick={handleOpenBranchSwitch}
+                    className="flex items-center focus:outline-none"
+                    aria-label="Cambiar sucursal"
+                >
+                    {pillContent}
+                </button>
+
+                <Dialog open={branchDialogOpen} onOpenChange={setBranchDialogOpen}>
+                    <DialogContent className="max-h-[90vh] max-w-md overflow-hidden p-0">
+                        <DialogHeader className="border-b px-6 py-4">
+                            <DialogTitle className="flex items-center gap-2">
+                                <Store className="size-5 text-primary" />
+                                Cambiar de Sucursal
+                            </DialogTitle>
+                            <DialogDescription>
+                                Selecciona la sucursal en la que deseas operar. Todo el sistema se adaptará a la sucursal elegida.
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        <div className="space-y-3 px-6 py-4">
+                            <div className="rounded-xl border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                                Sucursal activa actual:{' '}
+                                <strong className="text-foreground">
+                                    {ctx.sucursal_nombre || 'Todas las sucursales'}
+                                </strong>
+                            </div>
+
+                            {availableSucursales.length > 5 && (
+                                <div className="relative">
+                                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                                    <Input
+                                        value={branchSearch}
+                                        onChange={(e) => setBranchSearch(e.target.value)}
+                                        placeholder="Buscar sucursal..."
+                                        className="pl-9"
+                                    />
+                                </div>
+                            )}
+
+                            <div className="max-h-72 divide-y overflow-y-auto rounded-xl border">
+                                {isCompanyAdmin && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setActiveBranchId(null)}
+                                        className={cn(
+                                            'flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50',
+                                            activeBranchId === null && 'bg-primary/10 text-primary',
+                                        )}
+                                    >
+                                        <div className="min-w-0">
+                                            <p className="text-sm font-medium">Todas las sucursales</p>
+                                            <p className="text-[11px] text-muted-foreground">
+                                                Ver toda la operación de {empresaLabel}
+                                            </p>
+                                        </div>
+                                        {activeBranchId === null && (
+                                            <Check className="size-4 shrink-0 text-primary" />
+                                        )}
+                                    </button>
+                                )}
+
+                                {filteredBranchOptions.map((sucursal) => {
+                                    const isSelected = activeBranchId === sucursal.id;
+                                    return (
+                                        <button
+                                            key={sucursal.id}
+                                            type="button"
+                                            onClick={() => setActiveBranchId(sucursal.id)}
+                                            className={cn(
+                                                'flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50',
+                                                isSelected && 'bg-primary/10 text-primary',
+                                            )}
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="truncate text-sm font-medium">
+                                                        {sucursal.nombre}
+                                                    </p>
+                                                    {sucursal.is_primary && (
+                                                        <Badge variant="secondary" className="text-[10px]">
+                                                            Principal
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                                {sucursal.direccion && (
+                                                    <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+                                                        <MapPin className="size-3 shrink-0" />
+                                                        {sucursal.direccion}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            {isSelected && (
+                                                <Check className="size-4 shrink-0 text-primary" />
+                                            )}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        <DialogFooter className="border-t bg-muted/20 px-6 py-3">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setBranchDialogOpen(false)}
+                                disabled={submitting}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="button"
+                                disabled={submitting || (!isCompanyAdmin && activeBranchId === null)}
+                                onClick={handleApplyBranchSwitch}
+                                className="gap-1.5"
+                            >
+                                {submitting ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <ArrowLeftRight className="size-4" />
+                                )}
+                                Cambiar sucursal
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+            </>
+        );
     }
 
     return (

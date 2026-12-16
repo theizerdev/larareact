@@ -2,6 +2,7 @@
 
 namespace App\Http\Responses;
 
+use App\Http\Middleware\TenantSwitchMiddleware;
 use Laravel\Fortify\Contracts\LoginResponse as LoginResponseContract;
 
 class LoginResponse implements LoginResponseContract
@@ -15,6 +16,18 @@ class LoginResponse implements LoginResponseContract
     public function toResponse($request)
     {
         $user = $request->user();
+
+        if ($request->hasSession()) {
+            $request->session()->forget([
+                TenantSwitchMiddleware::SESSION_ACTIVE_SUCURSAL_KEY,
+                TenantSwitchMiddleware::SESSION_BRANCH_SELECTED_KEY,
+                TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY,
+            ]);
+
+            if ($user && ! $user->isSuperAdmin() && $user->hasMultipleSucursales()) {
+                $request->session()->put(TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY, true);
+            }
+        }
 
         if ($user && ! empty($user->telefono) && ! $user->whatsapp_verified_at) {
             return redirect()->route('verify-whatsapp.index');
@@ -31,6 +44,10 @@ class LoginResponse implements LoginResponseContract
             str_ends_with($intended, '.json')
         )) {
             session()->forget('url.intended');
+        }
+
+        if ($request->hasSession() && $request->session()->get(TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY)) {
+            return redirect()->route('branch.select');
         }
 
         return redirect()->intended(config('fortify.home'));

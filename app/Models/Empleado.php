@@ -7,7 +7,9 @@ use App\Traits\Multitenantable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Schema;
 
 class Empleado extends Model
 {
@@ -64,6 +66,43 @@ class Empleado extends Model
     public function sucursal(): BelongsTo
     {
         return $this->belongsTo(Sucursal::class);
+    }
+
+    public function sucursales(): BelongsToMany
+    {
+        return $this->belongsToMany(Sucursal::class, 'empleado_sucursal', 'empleado_id', 'sucursal_id')
+            ->withTimestamps();
+    }
+
+    public function syncSucursales(array $sucursalIds, ?int $primarySucursalId = null): void
+    {
+        if (! Schema::hasTable('empleado_sucursal')) {
+            return;
+        }
+
+        $ids = collect($sucursalIds)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn (int $id) => $id > 0);
+
+        if ($primarySucursalId && $primarySucursalId > 0) {
+            $ids->push((int) $primarySucursalId);
+        }
+
+        $uniqueIds = $ids->unique()->values()->all();
+        if (empty($uniqueIds)) {
+            $this->sucursales()->sync([]);
+
+            return;
+        }
+
+        $validIds = Sucursal::withoutGlobalScopes()
+            ->when($this->empresa_id, fn ($q) => $q->where('empresa_id', $this->empresa_id))
+            ->whereIn('id', $uniqueIds)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $this->sucursales()->sync($validIds);
     }
 
     public function user(): BelongsTo

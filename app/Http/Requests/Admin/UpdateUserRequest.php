@@ -35,6 +35,8 @@ class UpdateUserRequest extends FormRequest
             'status' => ['required', Rule::in(['activo', 'inactivo', 'suspendido'])],
             'empresa_id' => ['nullable', 'exists:landlord.empresas,id'],
             'sucursal_id' => ['nullable', 'exists:landlord.sucursales,id'],
+            'sucursal_ids' => ['nullable', 'array'],
+            'sucursal_ids.*' => ['integer', 'exists:landlord.sucursales,id'],
             'roles' => ['array'],
         ];
     }

@@ -37,6 +37,8 @@ class EmpleadoController extends Controller
 
         $sucursales = Sucursal::query()
             ->when($empresaId, fn ($q) => $q->where('empresa_id', $empresaId))
+            ->where('status', true)
+            ->orderBy('nombre')
             ->get(['id', 'nombre']);
 
         $roles = \App\Models\Role::on('landlord')
@@ -83,6 +85,8 @@ class EmpleadoController extends Controller
             'tipo_comision_reparacion' => ['nullable', 'in:porcentaje,monto_fijo'],
             'comision_reparacion_aplica_a' => ['nullable', 'in:mano_obra,total_orden'],
             'sucursal_id' => ['nullable', 'exists:sucursales,id'],
+            'sucursal_ids' => ['nullable', 'array'],
+            'sucursal_ids.*' => ['integer', 'exists:sucursales,id'],
             'crear_usuario' => ['nullable', 'boolean'],
             'password' => ['nullable', 'string', 'min:6'],
             'rol' => ['nullable', 'string', 'max:50'],
@@ -132,6 +136,8 @@ class EmpleadoController extends Controller
             'tipo_comision_reparacion' => ['nullable', 'in:porcentaje,monto_fijo'],
             'comision_reparacion_aplica_a' => ['nullable', 'in:mano_obra,total_orden'],
             'sucursal_id' => ['nullable', 'exists:sucursales,id'],
+            'sucursal_ids' => ['nullable', 'array'],
+            'sucursal_ids.*' => ['integer', 'exists:sucursales,id'],
             'crear_usuario' => ['nullable', 'boolean'],
             'password' => ['nullable', 'string', 'min:6'],
             'rol' => ['nullable', 'string', 'max:50'],

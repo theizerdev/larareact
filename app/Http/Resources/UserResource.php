@@ -33,6 +33,11 @@ class UserResource extends JsonResource
                 'id' => $this->sucursal->id,
                 'nombre' => $this->sucursal->nombre,
             ]),
+            'sucursales' => $this->whenLoaded('sucursales', fn () => $this->sucursales->map(fn ($s) => [
+                'id' => $s->id,
+                'nombre' => $s->nombre,
+            ])->values()),
+            'sucursal_ids' => $this->whenLoaded('sucursales', fn () => $this->sucursales->pluck('id')->map(fn ($id) => (int) $id)->values()),
             'roles' => $this->whenLoaded('roles', fn () => $this->roles->map(fn ($r) => [
                 'id' => $r->id,
                 'name' => $r->name,

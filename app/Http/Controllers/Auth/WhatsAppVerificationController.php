@@ -108,6 +108,13 @@ class WhatsAppVerificationController extends Controller
                 ->with('status', __('¡Teléfono verificado con éxito! Escanea tu código QR para vincular tu WhatsApp y continuar.'));
         }
 
+        if (! $user->isSuperAdmin() && $user->hasMultipleSucursales()) {
+            $request->session()->put(\App\Http\Middleware\TenantSwitchMiddleware::SESSION_REQUIRES_BRANCH_SELECTION_KEY, true);
+
+            return redirect()->route('branch.select')
+                ->with('status', __('¡Teléfono verificado con éxito! Selecciona la sucursal a la que deseas ingresar.'));
+        }
+
         return redirect()->route('dashboard')->with('status', __('¡Teléfono verificado con éxito! Bienvenido al sistema.'));
     }
 

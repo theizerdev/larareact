@@ -68,7 +68,19 @@ trait Multitenantable
 
             // Solo filtrar por sucursal si la tabla no es 'sucursales' y tiene la columna 'sucursal_id'
             if ($table !== 'sucursales' && $user->sucursal_id && \Illuminate\Support\Facades\Schema::hasColumn($table, 'sucursal_id')) {
-                $builder->where("{$table}.sucursal_id", $user->sucursal_id);
+                if ($table === 'empleados' && \Illuminate\Support\Facades\Schema::hasTable('empleado_sucursal')) {
+                    $builder->where(function ($q) use ($user) {
+                        $q->where('empleados.sucursal_id', $user->sucursal_id)
+                            ->orWhereExists(function ($sub) use ($user) {
+                                $sub->select(\Illuminate\Support\Facades\DB::raw(1))
+                                    ->from('empleado_sucursal')
+                                    ->whereColumn('empleado_sucursal.empleado_id', 'empleados.id')
+                                    ->where('empleado_sucursal.sucursal_id', $user->sucursal_id);
+                            });
+                    });
+                } else {
+                    $builder->where("{$table}.sucursal_id", $user->sucursal_id);
+                }
             }
         });
     }

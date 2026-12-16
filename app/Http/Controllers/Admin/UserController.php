@@ -66,7 +66,11 @@ class UserController extends Controller
             $targetEmpresaId = $currentUser?->empresa_id ?: 1;
         }
 
-        $query = User::with(['empresa', 'sucursal', 'roles', 'paisTelefono']);
+        $userWith = ['empresa', 'sucursal', 'roles', 'paisTelefono'];
+        if (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+            $userWith[] = 'sucursales';
+        }
+        $query = User::with($userWith);
         $statsQuery = User::query();
 
         if ($targetEmpresaId) {
@@ -83,8 +87,17 @@ class UserController extends Controller
         }
 
         if ($targetSucursalId) {
-            $query->where('sucursal_id', $targetSucursalId);
-            $statsQuery->where('sucursal_id', $targetSucursalId);
+            if (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+                $applyBranchFilter = function ($q) use ($targetSucursalId) {
+                    $q->where('sucursal_id', $targetSucursalId)
+                        ->orWhereHas('sucursales', fn ($sq) => $sq->where('sucursales.id', $targetSucursalId));
+                };
+                $query->where($applyBranchFilter);
+                $statsQuery->where($applyBranchFilter);
+            } else {
+                $query->where('sucursal_id', $targetSucursalId);
+                $statsQuery->where('sucursal_id', $targetSucursalId);
+            }
         }
 
         if ($search) {
@@ -169,15 +182,28 @@ class UserController extends Controller
             $currentUser = auth()->user();
             $isSuperAdmin = $this->isSuperAdmin($currentUser);
 
+            $sucursalIds = collect(is_array($validated['sucursal_ids'] ?? null) ? $validated['sucursal_ids'] : [])
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn (int $id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all();
+            unset($validated['sucursal_ids']);
+
             if (! $isSuperAdmin) {
                 $validated['empresa_id'] = $currentUser?->empresa_id;
                 if ($currentUser?->sucursal_id && ! $this->canManageCompanyBranches($currentUser)) {
                     $validated['sucursal_id'] = $currentUser->sucursal_id;
+                    $sucursalIds = [(int) $currentUser->sucursal_id];
                 }
             } else {
                 if (empty($validated['empresa_id'])) {
                     $validated['empresa_id'] = $currentUser?->empresa_id ?: 1;
                 }
+            }
+
+            if (empty($validated['sucursal_id']) && ! empty($sucursalIds)) {
+                $validated['sucursal_id'] = $sucursalIds[0];
             }
 
             if (! empty($validated['sucursal_id']) && ! empty($validated['empresa_id'])) {
@@ -201,10 +227,21 @@ class UserController extends Controller
                 }
             }
 
+            if (! empty($sucursalIds) && ! empty($validated['empresa_id'])) {
+                $validCount = DB::connection('landlord')->table('sucursales')
+                    ->where('empresa_id', $validated['empresa_id'])
+                    ->whereIn('id', $sucursalIds)
+                    ->count();
+                if ($validCount !== count($sucursalIds)) {
+                    return back()->withErrors(['sucursal_ids' => __('Una o más sucursales seleccionadas no pertenecen a la empresa.')]);
+                }
+            }
+
             $validated['password'] = Hash::make($validated['password']);
             unset($validated['send_welcome_whatsapp']);
 
             $user = User::create($validated);
+            $user->syncSucursales($sucursalIds, $user->sucursal_id ? (int) $user->sucursal_id : null);
 
             if (isset($validated['roles'])) {
                 $this->syncUserRoles($user, $validated['roles']);
@@ -212,7 +249,11 @@ class UserController extends Controller
 
             // Asegurar sincronización de roles y cargo en el módulo de empleados
             try {
-                app(\App\Services\EmployeeService::class)->syncUserToEmployee($user->fresh(['roles']));
+                $syncRelations = ['roles'];
+                if (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+                    $syncRelations[] = 'sucursales';
+                }
+                app(\App\Services\EmployeeService::class)->syncUserToEmployee($user->fresh($syncRelations));
             } catch (\Throwable $e) {
                 Log::warning("Error sincronizando empleado tras crear usuario {$user->id}: " . $e->getMessage());
             }
@@ -290,11 +331,30 @@ class UserController extends Controller
             $currentUser = auth()->user();
             $isSuperAdmin = $this->isSuperAdmin($currentUser);
 
+            $hasSucursalIds = array_key_exists('sucursal_ids', $validated);
+            $sucursalIds = $hasSucursalIds
+                ? collect(is_array($validated['sucursal_ids']) ? $validated['sucursal_ids'] : [])
+                    ->map(fn ($id) => (int) $id)
+                    ->filter(fn (int $id) => $id > 0)
+                    ->unique()
+                    ->values()
+                    ->all()
+                : (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')
+                    ? $user->sucursales()->pluck('sucursales.id')->map(fn ($id) => (int) $id)->all()
+                    : []);
+            unset($validated['sucursal_ids']);
+
             if (! $isSuperAdmin) {
                 unset($validated['empresa_id']);
                 if ($currentUser?->sucursal_id && ! $this->canManageCompanyBranches($currentUser)) {
                     $validated['sucursal_id'] = $currentUser->sucursal_id;
+                    $sucursalIds = [(int) $currentUser->sucursal_id];
+                    $hasSucursalIds = true;
                 }
+            }
+
+            if ($hasSucursalIds && empty($validated['sucursal_id']) && ! empty($sucursalIds)) {
+                $validated['sucursal_id'] = $sucursalIds[0];
             }
 
             $targetEmpresa = $validated['empresa_id'] ?? $user->empresa_id ?? $currentUser?->empresa_id;
@@ -308,6 +368,16 @@ class UserController extends Controller
                 }
             }
 
+            if ($hasSucursalIds && ! empty($sucursalIds) && ! empty($targetEmpresa)) {
+                $validCount = DB::connection('landlord')->table('sucursales')
+                    ->where('empresa_id', $targetEmpresa)
+                    ->whereIn('id', $sucursalIds)
+                    ->count();
+                if ($validCount !== count($sucursalIds)) {
+                    return back()->withErrors(['sucursal_ids' => __('Una o más sucursales seleccionadas no pertenecen a la empresa.')]);
+                }
+            }
+
             if (! empty($validated['password'])) {
                 $validated['password'] = Hash::make($validated['password']);
             } else {
@@ -316,13 +386,21 @@ class UserController extends Controller
 
             $user->update($validated);
 
+            if ($hasSucursalIds || array_key_exists('sucursal_id', $validated)) {
+                $user->syncSucursales($sucursalIds, $user->sucursal_id ? (int) $user->sucursal_id : null);
+            }
+
             if (isset($validated['roles'])) {
                 $this->syncUserRoles($user, $validated['roles']);
             }
 
             // Asegurar sincronización de roles y datos en el módulo de empleados
             try {
-                app(\App\Services\EmployeeService::class)->syncUserToEmployee($user->fresh(['roles']));
+                $syncRelations = ['roles'];
+                if (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+                    $syncRelations[] = 'sucursales';
+                }
+                app(\App\Services\EmployeeService::class)->syncUserToEmployee($user->fresh($syncRelations));
             } catch (\Throwable $e) {
                 Log::warning("Error sincronizando empleado tras actualizar usuario {$user->id}: " . $e->getMessage());
             }

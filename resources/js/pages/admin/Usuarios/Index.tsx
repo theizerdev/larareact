@@ -97,6 +97,8 @@ interface User {
     sucursal_id?: number | null;
     empresa?: Empresa | null;
     sucursal?: Sucursal | null;
+    sucursales?: { id: number; nombre: string }[];
+    sucursal_ids?: number[];
     roles: Role[];
     pais_telefono?: Pais | null;
     whatsapp_verified_at?: string | null;
@@ -137,6 +139,7 @@ const initialForm = {
     status: 'activo' as 'activo' | 'inactivo' | 'suspendido',
     empresa_id: '' as string | number,
     sucursal_id: '' as string | number,
+    sucursal_ids: [] as string[],
     roles: [] as string[],
     send_welcome_whatsapp: true,
 };
@@ -231,12 +234,16 @@ export default function UsersIndexPage({
             ...initialForm,
             empresa_id: auth.user.empresa_id || '',
             sucursal_id: canManageCompanyBranches ? '' : (auth.user.sucursal_id || ''),
+            sucursal_ids: !canManageCompanyBranches && auth.user.sucursal_id ? [String(auth.user.sucursal_id)] : [],
         });
         setIsModalOpen(true);
     };
 
     const handleEditClick = (user: User) => {
         setEditingUser(user);
+        const pivotIds = (user.sucursales || []).map((s) => String(s.id));
+        const primaryStr = user.sucursal_id ? String(user.sucursal_id) : '';
+        const mergedIds = Array.from(new Set([...(primaryStr ? [primaryStr] : []), ...pivotIds]));
         setData({
             name: user.name,
             username: user.username || '',
@@ -248,6 +255,7 @@ export default function UsersIndexPage({
             status: user.status,
             empresa_id: user.empresa_id || '',
             sucursal_id: user.sucursal_id || '',
+            sucursal_ids: mergedIds,
             roles: user.roles.map((r) => r.name),
         });
         setIsModalOpen(true);
@@ -399,9 +407,22 @@ return;
                         </div>
                     )}
                     {user.sucursal && (
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <GitBranch className="w-3 h-3 text-violet-500" />
-                            {user.sucursal.nombre}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <GitBranch className="w-3 h-3 text-violet-500 shrink-0" />
+                            <span>{user.sucursal.nombre}</span>
+                            {(() => {
+                                const extra = (user.sucursales || []).filter((s) => s.id !== user.sucursal_id);
+                                if (extra.length === 0) return null;
+                                return (
+                                    <Badge
+                                        variant="outline"
+                                        className="text-[10px] px-1.5 py-0 h-4"
+                                        title={extra.map((s) => s.nombre).join(', ')}
+                                    >
+                                        +{extra.length}
+                                    </Badge>
+                                );
+                            })()}
                         </div>
                     )}
                     {!user.empresa && !user.sucursal && (
@@ -775,6 +796,7 @@ return;
                                                     ...prev,
                                                     empresa_id: v,
                                                     sucursal_id: '', // Reset sucursal if company changes
+                                                    sucursal_ids: [],
                                                     roles: currentRoleValid ? prev.roles : (newRoles.length > 0 ? [newRoles[0].name] : []),
                                                 };
                                             });
@@ -796,12 +818,20 @@ return;
                                 </div>
                             ) : null}
 
-                            {/* Sucursal */}
+                            {/* Sucursal Principal y Vinculadas */}
                             <div className={!auth.user.is_super_admin ? 'md:col-span-2' : ''}>
-                                <Label htmlFor="sucursal_id">{__('Branch')}</Label>
+                                <Label htmlFor="sucursal_id">{__('Sucursal Principal')}</Label>
                                 <Select
                                     value={String(data.sucursal_id)}
-                                    onValueChange={(v) => setData('sucursal_id', v)}
+                                    onValueChange={(v) => {
+                                        setData((prev) => ({
+                                            ...prev,
+                                            sucursal_id: v,
+                                            sucursal_ids: v
+                                                ? Array.from(new Set([...(prev.sucursal_ids || []), v]))
+                                                : prev.sucursal_ids,
+                                        }));
+                                    }}
                                     disabled={Boolean(!data.empresa_id || (!canManageCompanyBranches && auth.user.sucursal_id))}
                                 >
                                     <SelectTrigger id="sucursal_id" className="w-full">
@@ -818,6 +848,70 @@ return;
                                 </Select>
                                 {errors.sucursal_id && <p className="text-red-500 text-xs mt-1">{errors.sucursal_id}</p>}
                             </div>
+
+                            {canManageCompanyBranches && filteredSucursales.length > 1 && (
+                                <div className="md:col-span-2 space-y-2 rounded-xl border bg-slate-50/70 dark:bg-slate-900/40 p-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <Label className="text-xs font-semibold flex items-center gap-1.5">
+                                            <GitBranch className="w-3.5 h-3.5 text-violet-500" />
+                                            {__('Sucursales Adicionales / Vinculadas')}
+                                        </Label>
+                                        <span className="text-[11px] text-muted-foreground">
+                                            {data.sucursal_ids.length} {__('seleccionada(s)')}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {filteredSucursales.map((s) => {
+                                            const sid = String(s.id);
+                                            const checked = data.sucursal_ids.includes(sid);
+                                            const isPrimary = String(data.sucursal_id) === sid;
+                                            return (
+                                                <label
+                                                    key={s.id}
+                                                    className={cn(
+                                                        'flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition-colors',
+                                                        checked
+                                                            ? 'border-violet-500/50 bg-violet-50/70 dark:bg-violet-950/30 font-medium'
+                                                            : 'border-border bg-card hover:bg-muted/40',
+                                                    )}
+                                                >
+                                                    <span className="flex items-center gap-2 min-w-0">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() => {
+                                                                setData((prev) => {
+                                                                    const exists = prev.sucursal_ids.includes(sid);
+                                                                    const nextIds = exists
+                                                                        ? prev.sucursal_ids.filter((id) => id !== sid)
+                                                                        : [...prev.sucursal_ids, sid];
+                                                                    const nextPrimary =
+                                                                        String(prev.sucursal_id) === sid && exists
+                                                                            ? (nextIds[0] || '')
+                                                                            : (!prev.sucursal_id && !exists ? sid : prev.sucursal_id);
+                                                                    return {
+                                                                        ...prev,
+                                                                        sucursal_id: nextPrimary,
+                                                                        sucursal_ids: nextIds,
+                                                                    };
+                                                                });
+                                                            }}
+                                                            className="h-4 w-4 rounded border-input accent-violet-600"
+                                                        />
+                                                        <span className="truncate">{s.nombre}</span>
+                                                    </span>
+                                                    {isPrimary && (
+                                                        <Badge variant="secondary" className="text-[10px] shrink-0">
+                                                            {__('Principal')}
+                                                        </Badge>
+                                                    )}
+                                                </label>
+                                            );
+                                        })}
+                                    </div>
+                                    {errors.sucursal_ids && <p className="text-red-500 text-xs mt-1">{errors.sucursal_ids}</p>}
+                                </div>
+                            )}
 
                             {/* Estado */}
                             <div className="md:col-span-2">

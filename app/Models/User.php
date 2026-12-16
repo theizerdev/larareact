@@ -139,6 +139,134 @@ class User extends Authenticatable implements PasskeyUser
         return $this->belongsTo(Sucursal::class);
     }
 
+    public function sucursales(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Sucursal::class, 'user_sucursal', 'user_id', 'sucursal_id')
+            ->withTimestamps();
+    }
+
+    public function isCompanyAdmin(): bool
+    {
+        if ($this->isSuperAdmin()) {
+            return false;
+        }
+
+        if ($this->empresa_id) {
+            setPermissionsTeamId($this->empresa_id);
+        }
+
+        return $this->hasRole('Administrador')
+            || $this->hasRole('Admin')
+            || \Illuminate\Support\Facades\DB::table('model_has_roles')
+                ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                ->where('model_has_roles.model_id', $this->id)
+                ->whereIn('roles.name', ['Administrador', 'Admin'])
+                ->exists();
+    }
+
+    public function getPrimarySucursalId(): ?int
+    {
+        if (\App\Http\Middleware\TenantSwitchMiddleware::hasOriginalSucursalFor((int) $this->id)) {
+            return \App\Http\Middleware\TenantSwitchMiddleware::originalSucursalId();
+        }
+
+        $raw = $this->getRawOriginal('sucursal_id');
+        if ($raw !== null && $raw !== '') {
+            return (int) $raw;
+        }
+
+        return $this->sucursal_id ? (int) $this->sucursal_id : null;
+    }
+
+    public function getAvailableSucursales(): \Illuminate\Support\Collection
+    {
+        if ($this->isSuperAdmin() || ! $this->empresa_id) {
+            return collect();
+        }
+
+        if ($this->isCompanyAdmin()) {
+            return Sucursal::withoutGlobalScopes()
+                ->where('empresa_id', $this->empresa_id)
+                ->where('status', true)
+                ->orderBy('nombre')
+                ->get(['id', 'nombre', 'direccion', 'telefono', 'status', 'empresa_id']);
+        }
+
+        $ids = collect();
+        if (\Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+            $ids = \Illuminate\Support\Facades\DB::table('user_sucursal')
+                ->where('user_id', $this->id)
+                ->pluck('sucursal_id')
+                ->map(fn ($id) => (int) $id);
+        }
+
+        $primaryId = $this->getPrimarySucursalId();
+        if ($primaryId) {
+            $ids->push($primaryId);
+        }
+
+        $uniqueIds = $ids->filter()->unique()->values()->all();
+        if (empty($uniqueIds)) {
+            return collect();
+        }
+
+        return Sucursal::withoutGlobalScopes()
+            ->where('empresa_id', $this->empresa_id)
+            ->where('status', true)
+            ->whereIn('id', $uniqueIds)
+            ->orderBy('nombre')
+            ->get(['id', 'nombre', 'direccion', 'telefono', 'status', 'empresa_id']);
+    }
+
+    public function canAccessSucursal(?int $sucursalId): bool
+    {
+        if ($sucursalId === null) {
+            return $this->isSuperAdmin() || $this->isCompanyAdmin();
+        }
+
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+
+        return $this->getAvailableSucursales()->contains('id', $sucursalId);
+    }
+
+    public function hasMultipleSucursales(): bool
+    {
+        return $this->getAvailableSucursales()->count() > 1;
+    }
+
+    public function syncSucursales(array $sucursalIds, ?int $primarySucursalId = null): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('user_sucursal')) {
+            return;
+        }
+
+        $ids = collect($sucursalIds)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn (int $id) => $id > 0);
+
+        if ($primarySucursalId && $primarySucursalId > 0) {
+            $ids->push((int) $primarySucursalId);
+        }
+
+        $uniqueIds = $ids->unique()->values()->all();
+        if (empty($uniqueIds)) {
+            $this->sucursales()->sync([]);
+
+            return;
+        }
+
+        $validIds = Sucursal::withoutGlobalScopes()
+            ->when($this->empresa_id, fn ($q) => $q->where('empresa_id', $this->empresa_id))
+            ->whereIn('id', $uniqueIds)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $this->sucursales()->sync($validIds);
+    }
+
     public function paisTelefono()
     {
         return $this->belongsTo(Pais::class, 'pais_telefono_id');

@@ -59,6 +59,7 @@ Route::post('locale', function (Request $request) {
 })->name('locale.update');
 
 use App\Http\Controllers\Admin\SuperAdminDashboardController;
+use App\Http\Controllers\Auth\BranchSelectionController;
 use App\Http\Controllers\Auth\WhatsAppVerificationController;
 use App\Http\Middleware\EnsureWhatsAppIsVerified;
 
@@ -68,6 +69,10 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/verify-whatsapp/resend', [WhatsAppVerificationController::class, 'resend'])->name('verify-whatsapp.resend');
 
     Route::middleware([EnsureWhatsAppIsVerified::class])->group(function () {
+        Route::get('/select-branch', [BranchSelectionController::class, 'show'])->name('branch.select');
+        Route::post('/select-branch', [BranchSelectionController::class, 'select'])->name('branch.select.store');
+        Route::post('/branch-switch', [BranchSelectionController::class, 'select'])->name('branch.switch');
+
         Route::get('dashboard', [DashboardController::class, 'index'])->name('dashboard');
         Route::get('superadministrador/dashboard0', [SuperAdminDashboardController::class, 'index'])->name('superadmin.dashboard');
 

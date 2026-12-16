@@ -97,6 +97,18 @@ class Sucursal extends Model
         return $this->hasMany(User::class, 'sucursal_id');
     }
 
+    public function assignedUsers(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'user_sucursal', 'sucursal_id', 'user_id')
+            ->withTimestamps();
+    }
+
+    public function assignedEmpleados(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Empleado::class, 'empleado_sucursal', 'sucursal_id', 'empleado_id')
+            ->withTimestamps();
+    }
+
     /**
      * Get the pais used for the phone prefix of this sucursal.
      */

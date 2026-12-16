@@ -91,6 +91,7 @@ interface Empleado {
     fecha_ingreso: string | null;
     notas: string | null;
     sucursal?: Sucursal | null;
+    sucursales?: Sucursal[];
     user?: Usuario | null;
 }
 
@@ -169,6 +170,7 @@ export default function EmpleadosIndex({
         tipo_comision_reparacion: 'porcentaje',
         comision_reparacion_aplica_a: 'mano_obra',
         sucursal_id: sucursales.length > 0 ? String(sucursales[0].id) : '',
+        sucursal_ids: sucursales.length > 0 ? [String(sucursales[0].id)] : ([] as string[]),
         crear_usuario: true,
         password: '',
         rol: 'Vendedor',
@@ -198,6 +200,7 @@ export default function EmpleadosIndex({
             tipo_comision_reparacion: 'porcentaje',
             comision_reparacion_aplica_a: 'mano_obra',
             sucursal_id: sucursales.length > 0 ? String(sucursales[0].id) : '',
+            sucursal_ids: sucursales.length > 0 ? [String(sucursales[0].id)] : ([] as string[]),
             crear_usuario: true,
             password: '',
             rol: 'Vendedor',
@@ -211,6 +214,9 @@ export default function EmpleadosIndex({
     const openEditModal = (emp: Empleado) => {
         setEditingEmpleado(emp);
         clearErrors();
+        const pivotIds = (emp.sucursales || []).map((s) => String(s.id));
+        const primaryStr = emp.sucursal_id ? String(emp.sucursal_id) : '';
+        const mergedIds = Array.from(new Set([...(primaryStr ? [primaryStr] : []), ...pivotIds]));
         setData({
             nombres: emp.nombres || '',
             apellidos: emp.apellidos || '',
@@ -227,7 +233,8 @@ export default function EmpleadosIndex({
             porcentaje_comision_reparacion: String(emp.porcentaje_comision_reparacion ?? 0),
             tipo_comision_reparacion: emp.tipo_comision_reparacion || 'porcentaje',
             comision_reparacion_aplica_a: emp.comision_reparacion_aplica_a || 'mano_obra',
-            sucursal_id: emp.sucursal_id ? String(emp.sucursal_id) : '',
+            sucursal_id: primaryStr,
+            sucursal_ids: mergedIds,
             crear_usuario: Boolean(emp.user_id),
             password: '',
             rol: emp.user?.roles?.[0]?.name || (roles.includes('Técnico y Vendedor') && emp.cargo?.toLowerCase().includes('técnico') && emp.cargo?.toLowerCase().includes('vendedor') ? 'Técnico y Vendedor' : (emp.cargo?.toLowerCase().includes('técnico') ? 'Técnico' : 'Vendedor')),
@@ -513,9 +520,25 @@ export default function EmpleadosIndex({
                                                     <Briefcase className="h-3.5 w-3.5 text-muted-foreground" />
                                                     {emp.cargo || __('Vendedor')}
                                                 </div>
-                                                <div className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
-                                                    <Building2 className="h-3 w-3 text-muted-foreground" />
-                                                    {emp.sucursal?.nombre || __('Todas las sucursales')}
+                                                <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-1 mt-0.5">
+                                                    <Building2 className="h-3 w-3 text-muted-foreground shrink-0" />
+                                                    <span>{emp.sucursal?.nombre || __('Todas las sucursales')}</span>
+                                                    {(() => {
+                                                        const extraBranches = (emp.sucursales || []).filter(
+                                                            (s) => s.id !== emp.sucursal_id,
+                                                        );
+                                                        if (extraBranches.length === 0) return null;
+                                                        return (
+                                                            <Badge
+                                                                variant="outline"
+                                                                className="text-[10px] px-1.5 py-0 h-4 bg-violet-50/70 text-violet-700 border-violet-200 dark:bg-violet-950/30 dark:text-violet-300 dark:border-violet-800"
+                                                                title={extraBranches.map((s) => s.nombre).join(', ')}
+                                                            >
+                                                                +{extraBranches.length}{' '}
+                                                                {extraBranches.length === 1 ? __('sucursal') : __('sucursales')}
+                                                            </Badge>
+                                                        );
+                                                    })()}
                                                 </div>
                                             </td>
 
@@ -928,10 +951,19 @@ export default function EmpleadosIndex({
                                             </div>
 
                                             <div className="space-y-1.5">
-                                                <Label htmlFor="sucursal_id">{__('Sucursal Asignada')}</Label>
+                                                <Label htmlFor="sucursal_id">{__('Sucursal Principal')}</Label>
                                                 <Select
                                                     value={data.sucursal_id || 'none'}
-                                                    onValueChange={(val) => setData('sucursal_id', val === 'none' ? '' : val)}
+                                                    onValueChange={(val) => {
+                                                        const nextPrimary = val === 'none' ? '' : val;
+                                                        setData((prev) => ({
+                                                            ...prev,
+                                                            sucursal_id: nextPrimary,
+                                                            sucursal_ids: nextPrimary
+                                                                ? Array.from(new Set([...(prev.sucursal_ids || []), nextPrimary]))
+                                                                : prev.sucursal_ids,
+                                                        }));
+                                                    }}
                                                 >
                                                     <SelectTrigger id="sucursal_id" className="h-10">
                                                         <SelectValue placeholder={__('Selecciona sucursal')} />
@@ -946,6 +978,74 @@ export default function EmpleadosIndex({
                                                     </SelectContent>
                                                 </Select>
                                             </div>
+
+                                            {sucursales.length > 1 && (
+                                                <div className="space-y-2 sm:col-span-2 p-3.5 rounded-xl border bg-slate-50/70 dark:bg-slate-900/40">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <Label className="text-xs font-bold flex items-center gap-1.5">
+                                                            <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                                                            {__('Sucursales Vinculadas (Acceso multi-sucursal)')}
+                                                        </Label>
+                                                        <span className="text-[11px] text-muted-foreground">
+                                                            {data.sucursal_ids.length} {__('seleccionada(s)')}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-[11px] text-muted-foreground">
+                                                        {__('Marca todas las sucursales donde este empleado podrá ingresar con su mismo usuario y correo.')}
+                                                    </p>
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                                        {sucursales.map((s) => {
+                                                            const sid = String(s.id);
+                                                            const checked = data.sucursal_ids.includes(sid);
+                                                            const isPrimary = data.sucursal_id === sid;
+                                                            return (
+                                                                <label
+                                                                    key={s.id}
+                                                                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                                                                        checked
+                                                                            ? 'border-indigo-500/50 bg-indigo-50/70 dark:bg-indigo-950/30 font-medium'
+                                                                            : 'border-border bg-card hover:bg-muted/40'
+                                                                    }`}
+                                                                >
+                                                                    <span className="flex items-center gap-2 min-w-0">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={checked}
+                                                                            onChange={() => {
+                                                                                setData((prev) => {
+                                                                                    const exists = prev.sucursal_ids.includes(sid);
+                                                                                    const nextIds = exists
+                                                                                        ? prev.sucursal_ids.filter((id) => id !== sid)
+                                                                                        : [...prev.sucursal_ids, sid];
+                                                                                    const nextPrimary =
+                                                                                        prev.sucursal_id === sid && exists
+                                                                                            ? (nextIds[0] || '')
+                                                                                            : (!prev.sucursal_id && !exists ? sid : prev.sucursal_id);
+                                                                                    return {
+                                                                                        ...prev,
+                                                                                        sucursal_id: nextPrimary,
+                                                                                        sucursal_ids: nextIds,
+                                                                                    };
+                                                                                });
+                                                                            }}
+                                                                            className="h-4 w-4 rounded border-input accent-indigo-600"
+                                                                        />
+                                                                        <span className="truncate">{s.nombre}</span>
+                                                                    </span>
+                                                                    {isPrimary && (
+                                                                        <Badge variant="secondary" className="text-[10px] shrink-0">
+                                                                            {__('Principal')}
+                                                                        </Badge>
+                                                                    )}
+                                                                </label>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                    {errors.sucursal_ids && (
+                                                        <p className="text-xs text-destructive">{errors.sucursal_ids}</p>
+                                                    )}
+                                                </div>
+                                            )}
 
                                             <div className="space-y-1.5 sm:col-span-2 p-4 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-500/20">
                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

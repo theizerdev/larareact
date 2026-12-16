@@ -51,6 +51,10 @@ class EnsureWhatsAppIsVerified
         }
 
         // 2. Redirección obligatoria para Administradores mientras WhatsApp no esté conectado
+        if ($request->is('select-branch*') || $request->is('branch-switch*')) {
+            return $next($request);
+        }
+
         if ($user->empresa_id) {
             setPermissionsTeamId($user->empresa_id);
         }
