@@ -126,9 +126,9 @@ export default function SelectBranch({
                                             isSelected ? 'text-primary' : 'text-muted-foreground',
                                         )}
                                     />
-                                    <div className="min-w-0 space-y-0.5">
+                                    <div className="min-w-0 flex-1 space-y-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="truncate text-sm font-semibold text-foreground">
+                                            <span className="break-words text-sm font-semibold text-foreground">
                                                 {sucursal.nombre}
                                             </span>
                                             {sucursal.is_primary && (
@@ -138,9 +138,9 @@ export default function SelectBranch({
                                             )}
                                         </div>
                                         {sucursal.direccion && (
-                                            <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                                                <MapPin className="h-3 w-3 shrink-0" />
-                                                <span className="truncate">{sucursal.direccion}</span>
+                                            <p className="flex items-start gap-1 text-xs text-muted-foreground">
+                                                <MapPin className="mt-0.5 h-3 w-3 shrink-0" />
+                                                <span className="line-clamp-2 break-words leading-snug">{sucursal.direccion}</span>
                                             </p>
                                         )}
                                         {sucursal.telefono && (

@@ -338,23 +338,28 @@ export default function SuperAdminTenantSwitcher() {
                 </button>
 
                 <Dialog open={branchDialogOpen} onOpenChange={setBranchDialogOpen}>
-                    <DialogContent className="max-h-[90vh] max-w-md overflow-hidden p-0">
-                        <DialogHeader className="border-b px-6 py-4">
-                            <DialogTitle className="flex items-center gap-2">
-                                <Store className="size-5 text-primary" />
-                                Cambiar de Sucursal
+                    <DialogContent className="flex max-h-[90vh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+                        <DialogHeader className="shrink-0 border-b px-6 pt-5 pb-4 pr-12 text-left">
+                            <DialogTitle className="flex items-center gap-2.5 text-base font-semibold sm:text-lg">
+                                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                                    <Store className="size-4" />
+                                </span>
+                                <span>Cambiar de Sucursal</span>
                             </DialogTitle>
-                            <DialogDescription>
+                            <DialogDescription className="text-xs leading-relaxed sm:text-sm">
                                 Selecciona la sucursal en la que deseas operar. Todo el sistema se adaptará a la sucursal elegida.
                             </DialogDescription>
                         </DialogHeader>
 
-                        <div className="space-y-3 px-6 py-4">
-                            <div className="rounded-xl border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
-                                Sucursal activa actual:{' '}
-                                <strong className="text-foreground">
-                                    {ctx.sucursal_nombre || 'Todas las sucursales'}
-                                </strong>
+                        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+                            <div className="flex min-w-0 items-center gap-2.5 rounded-xl border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                                <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                                <span className="min-w-0 break-words">
+                                    Sucursal activa actual:{' '}
+                                    <strong className="text-foreground">
+                                        {ctx.sucursal_nombre || 'Todas las sucursales'}
+                                    </strong>
+                                </span>
                             </div>
 
                             {availableSucursales.length > 5 && (
@@ -369,68 +374,131 @@ export default function SuperAdminTenantSwitcher() {
                                 </div>
                             )}
 
-                            <div className="max-h-72 divide-y overflow-y-auto rounded-xl border">
+                            <div className="space-y-2.5">
                                 {isCompanyAdmin && (
                                     <button
                                         type="button"
                                         onClick={() => setActiveBranchId(null)}
                                         className={cn(
-                                            'flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50',
-                                            activeBranchId === null && 'bg-primary/10 text-primary',
+                                            'flex w-full min-w-0 items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-all',
+                                            activeBranchId === null
+                                                ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                                                : 'border-border bg-card hover:bg-muted/50',
                                         )}
                                     >
-                                        <div className="min-w-0">
-                                            <p className="text-sm font-medium">Todas las sucursales</p>
-                                            <p className="text-[11px] text-muted-foreground">
-                                                Ver toda la operación de {empresaLabel}
-                                            </p>
+                                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                                            <span
+                                                className={cn(
+                                                    'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border',
+                                                    activeBranchId === null
+                                                        ? 'border-primary/30 bg-primary/15 text-primary'
+                                                        : 'border-border bg-muted/50 text-muted-foreground',
+                                                )}
+                                            >
+                                                <Globe className="size-4" />
+                                            </span>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <p className="break-words text-sm font-semibold leading-snug text-foreground">
+                                                        Todas las sucursales
+                                                    </p>
+                                                    {ctx.sucursal_id === null && (
+                                                        <Badge variant="outline" className="text-[10px]">
+                                                            Actual
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                                <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                                                    Ver toda la operación de {empresaLabel}
+                                                </p>
+                                            </div>
                                         </div>
-                                        {activeBranchId === null && (
-                                            <Check className="size-4 shrink-0 text-primary" />
-                                        )}
+                                        <span
+                                            className={cn(
+                                                'mt-1 flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                                                activeBranchId === null
+                                                    ? 'border-primary bg-primary text-primary-foreground'
+                                                    : 'border-muted-foreground/30 bg-background',
+                                            )}
+                                        >
+                                            {activeBranchId === null && <Check className="size-3" />}
+                                        </span>
                                     </button>
                                 )}
 
                                 {filteredBranchOptions.map((sucursal) => {
                                     const isSelected = activeBranchId === sucursal.id;
+                                    const isCurrent = ctx.sucursal_id === sucursal.id;
+
                                     return (
                                         <button
                                             key={sucursal.id}
                                             type="button"
                                             onClick={() => setActiveBranchId(sucursal.id)}
                                             className={cn(
-                                                'flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50',
-                                                isSelected && 'bg-primary/10 text-primary',
+                                                'flex w-full min-w-0 items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-all',
+                                                isSelected
+                                                    ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                                                    : 'border-border bg-card hover:bg-muted/50',
                                             )}
                                         >
-                                            <div className="min-w-0">
-                                                <div className="flex items-center gap-1.5">
-                                                    <p className="truncate text-sm font-medium">
-                                                        {sucursal.nombre}
-                                                    </p>
-                                                    {sucursal.is_primary && (
-                                                        <Badge variant="secondary" className="text-[10px]">
-                                                            Principal
-                                                        </Badge>
+                                            <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                <span
+                                                    className={cn(
+                                                        'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border',
+                                                        isSelected
+                                                            ? 'border-primary/30 bg-primary/15 text-primary'
+                                                            : 'border-border bg-muted/50 text-muted-foreground',
+                                                    )}
+                                                >
+                                                    <Store className="size-4" />
+                                                </span>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <p className="break-words text-sm font-semibold leading-snug text-foreground">
+                                                            {sucursal.nombre}
+                                                        </p>
+                                                        {sucursal.is_primary && (
+                                                            <Badge variant="secondary" className="text-[10px]">
+                                                                Principal
+                                                            </Badge>
+                                                        )}
+                                                        {isCurrent && (
+                                                            <Badge
+                                                                variant="outline"
+                                                                className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-600 dark:text-emerald-400"
+                                                            >
+                                                                Actual
+                                                            </Badge>
+                                                        )}
+                                                    </div>
+                                                    {sucursal.direccion && (
+                                                        <p className="mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
+                                                            <MapPin className="mt-0.5 size-3.5 shrink-0" />
+                                                            <span className="line-clamp-2 break-words leading-snug">
+                                                                {sucursal.direccion}
+                                                            </span>
+                                                        </p>
                                                     )}
                                                 </div>
-                                                {sucursal.direccion && (
-                                                    <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
-                                                        <MapPin className="size-3 shrink-0" />
-                                                        {sucursal.direccion}
-                                                    </p>
-                                                )}
                                             </div>
-                                            {isSelected && (
-                                                <Check className="size-4 shrink-0 text-primary" />
-                                            )}
+                                            <span
+                                                className={cn(
+                                                    'mt-1 flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                                                    isSelected
+                                                        ? 'border-primary bg-primary text-primary-foreground'
+                                                        : 'border-muted-foreground/30 bg-background',
+                                                )}
+                                            >
+                                                {isSelected && <Check className="size-3" />}
+                                            </span>
                                         </button>
                                     );
                                 })}
                             </div>
                         </div>
 
-                        <DialogFooter className="border-t bg-muted/20 px-6 py-3">
+                        <DialogFooter className="shrink-0 border-t bg-muted/30 px-6 py-3.5">
                             <Button
                                 type="button"
                                 variant="outline"
@@ -441,7 +509,11 @@ export default function SuperAdminTenantSwitcher() {
                             </Button>
                             <Button
                                 type="button"
-                                disabled={submitting || (!isCompanyAdmin && activeBranchId === null)}
+                                disabled={
+                                    submitting ||
+                                    (!isCompanyAdmin && activeBranchId === null) ||
+                                    activeBranchId === (ctx.sucursal_id ?? null)
+                                }
                                 onClick={handleApplyBranchSwitch}
                                 className="gap-1.5"
                             >
